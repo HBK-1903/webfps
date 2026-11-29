@@ -408,13 +408,25 @@ kbd {
   z-index: 11;
   pointer-events: none;
 }
-.crosshair { position: absolute; left: 0; top: 0; width: 0; height: 0; --gap: 6px; }
-.crosshair .ch { position: absolute; background: #eafcfb; box-shadow: 0 0 3px rgba(0, 0, 0, 0.9); }
-.ch-top { width: 2px; height: 7px; left: -1px; top: calc(-1 * var(--gap) - 7px); }
-.ch-bottom { width: 2px; height: 7px; left: -1px; top: var(--gap); }
-.ch-left { height: 2px; width: 7px; top: -1px; left: calc(-1 * var(--gap) - 7px); }
-.ch-right { height: 2px; width: 7px; top: -1px; left: var(--gap); }
-.ch-dot { position: absolute; width: 2px; height: 2px; left: -1px; top: -1px; background: rgba(234, 252, 251, 0.8); }
+/* Crosshair. Driven by custom properties so the settings screen can restyle it
+   live without touching the DOM: --ch-len is the arm length, --ch-gap the space
+   between the arms and the centre, --ch-color the stroke. The 1px offsets keep
+   a 2px-wide arm centred on the exact aiming point; getting that wrong shifts
+   the whole crosshair by a pixel and misrepresents where bullets land. */
+.crosshair {
+  position: absolute; left: 0; top: 0; width: 0; height: 0;
+  --gap: 6px;
+  --ch-len: 7px;
+  --ch-color: #54ff9f;
+  --ch-shadow: 0 0 3px rgba(0, 0, 0, 0.9);
+}
+.crosshair .ch { position: absolute; background: var(--ch-color); box-shadow: var(--ch-shadow); }
+.ch-top { width: 2px; height: var(--ch-len); left: -1px; top: calc(-1 * var(--gap) - var(--ch-len)); }
+.ch-bottom { width: 2px; height: var(--ch-len); left: -1px; top: var(--gap); }
+.ch-left { height: 2px; width: var(--ch-len); top: -1px; left: calc(-1 * var(--gap) - var(--ch-len)); }
+.ch-right { height: 2px; width: var(--ch-len); top: -1px; left: var(--gap); }
+.ch-dot { position: absolute; width: 2px; height: 2px; left: -1px; top: -1px; background: var(--ch-color); box-shadow: var(--ch-shadow); }
+.crosshair.no-dot .ch-dot { display: none; }
 
 .hitmarker { position: absolute; left: 0; top: 0; width: 0; height: 0; opacity: 0; }
 .hitmarker.on { opacity: 1; }

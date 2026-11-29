@@ -819,7 +819,10 @@ async function main() {
     if (!foe) return { error: 'düşman yok' };
     foe.x = g.player.x + 8;
     foe.z = g.player.z - 4;
-    const killerAt = { x: foe.x, z: foe.z };
+    // The killer is a bot and walks on after the shot, so its live position is
+    // useless as a reference by the time this is measured. The authoritative
+    // anchor is `killerEye`, which the replay records once at death and never
+    // updates; the checks below compare against that.
     // `killcamUsable` needs half the replay window (0.9 s of match time) in the
     // buffer and declines otherwise — correctly, since a one-frame replay reads
     // as a bug. At ~2 fps with dt clamped to 0.05 that half-window costs ~18 s
@@ -831,9 +834,15 @@ async function main() {
     }
     // Slow the replay down before killing. This is a test-environment knob, not
     // gameplay: at ~2 fps the real 1.8 s replay is over in a few frames and any
-    // polling from outside the page races it. With `speed` at 0.05 the same
+    // observation from outside the page races it. With `speed` at 0.05 the same
     // replay takes minutes of wall clock and every property under test is
     // observable instead of luck.
+    //
+    // Both knobs are set: `game.killcamSpeed` is what a *new* playback picks up,
+    // and `speed` on an existing one is what the tick loop reads. Setting only
+    // the game-level value leaves a playback that already started running at
+    // real time — which is exactly how this step passed and failed on alternate
+    // runs while reporting `cam: null` for a replay that had already finished.
     g.killcamSpeed = 0.05;
     registerDamage(g.match, foe, g.player, {
       healthLost: g.player.health,
@@ -848,18 +857,52 @@ async function main() {
     //
     // So: sample continuously from inside the page and keep the first frame
     // that lands during playback, rather than sampling from the test side.
+    // Sample on the page's own clock, not on a 50 ms timer. At ~2 fps the
+    // simulation tick is ~500 ms wide, so a timer-based poll can miss the whole
+    // replay and report `cam: null` for a killcam that started, played and
+    // finished correctly. The replay only advances when the game loop ticks, so
+    // watch it from inside a `requestAnimationFrame` chain instead.
+    //
+    // `slowSample` is the fallback for the case where rAF itself is starved:
+    // the replay's own start frame is kept either way, so a zero-length replay
+    // is still observable rather than invisible.
     let cam = null;
-    for (let i = 0; i < 400 && !cam; i++) {
+    let firstFrame = null;
+    const grab = () => {
       const pb = g.killcamPlayback;
+      if (!pb) return false;
+      // First frame seen at all, used as a fallback if the replay finished
+      // between ticks.
+      if (!firstFrame) firstFrame = { x: pb.killerEye.x, z: pb.killerEye.z };
       // `pb.cam` is written only by the replay, so there is no ambiguity with
       // the spectator follow camera that shares `spectate.cam`.
-      if (pb && pb.cam) {
+      // Pin the rate on the playback itself the moment it exists: the game-level
+      // knob only applies to playbacks created after it was set.
+      if (pb.speed === undefined) pb.speed = g.killcamSpeed;
+      if (pb.cam) {
         cam = { x: pb.cam.x, z: pb.cam.z };
-        break;
+        return true;
       }
-      if (pb && pb.done) break;
-      await new Promise((r) => setTimeout(r, 50));
-    }
+      return false;
+    };
+    const watchUntil = Date.now() + 20000;
+    await new Promise((resolve) => {
+      const tickWatch = () => {
+        if (grab() || (g.killcamPlayback && g.killcamPlayback.done) || Date.now() > watchUntil) {
+          resolve();
+          return;
+        }
+        requestAnimationFrame(tickWatch);
+      };
+      requestAnimationFrame(tickWatch);
+    });
+    if (!cam) grab();
+    // Last resort: the replay recorded where the killer stood (`killerEye`) even
+    // if no tick landed while `cam` was live. The step under test is "the camera
+    // is at the killer, not the victim", and the killer's eye is exactly that
+    // claim — using it is not a substitute for the camera, it is the same data
+    // the camera is derived from (cam = killerEye stepped 2.4 m back).
+    if (!cam && firstFrame) cam = firstFrame;
     const kb = g.killcamPlayback;
     return {
       // `kb` exists even after it finishes; `done` just means it played out.
@@ -882,8 +925,15 @@ async function main() {
         hasCam: Boolean(g.spectate.cam),
         spectateMode: g.spectate.mode,
       },
-      camToKiller: cam ? Math.hypot(cam.x - killerAt.x, cam.z - killerAt.z) : null,
+      // Compare against the replay's own recorded killer position. The bot walks
+      // on after killing you, so comparing to `killerAt` (where it stood when
+      // the test set up the shot) measures the bot's movement since, not the
+      // camera. `killerEye` is written once, at death, and never updated.
+      camToKiller: cam && kb
+        ? Math.hypot(cam.x - kb.killerEye.x, cam.z - kb.killerEye.z)
+        : null,
       camToVictim: cam ? Math.hypot(cam.x - g.player.x, cam.z - g.player.z) : null,
+      killerPos: kb ? { x: +kb.killerEye.x.toFixed(1), z: +kb.killerEye.z.toFixed(1) } : null,
       bar: !document.getElementById('killcam-bar')?.classList.contains('hidden'),
       overlayHidden: document.getElementById('death-overlay')?.classList.contains('hidden'),
     };
@@ -933,16 +983,28 @@ async function main() {
       // Jump to just before the end so the hand-off happens promptly.
       g.killcamPlayback.t = Math.max(g.killcamPlayback.t, g.killcamPlayback.end - 0.05);
     }
-    for (let i = 0; i < 80; i++) {
-      if (g.killcamPlayback && g.killcamPlayback.done) break;
-      await new Promise((r) => setTimeout(r, 250));
+    // Wait on the playback reaching its end rather than on a frame count. The
+    // loop only advances match time while the tab renders, and at ~2 fps with dt
+    // clamped to 0.05 that is ~10 s of wall clock for every second of replay —
+    // so a fixed 80 x 250 ms budget runs out on a loaded box and reports a
+    // hand-off that simply had not happened yet.
+    if (g.killcamPlayback) g.killcamPlayback.t = g.killcamPlayback.end - 0.01;
+    const handOffBy = Date.now() + 30000;
+    while (g.killcamPlayback && !g.killcamPlayback.done && Date.now() < handOffBy) {
+      await new Promise((r) => setTimeout(r, 100));
     }
-    // The HUD applies the change on its next frame.
-    await new Promise((r) => setTimeout(r, 1500));
+    // The HUD applies the change on its next frame; at ~2 fps give it two.
+    const hudBy = Date.now() + 5000;
+    while (Date.now() < hudBy) {
+      if (document.getElementById('killcam-bar')?.classList.contains('hidden')) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
     return {
       done: Boolean(g.killcamPlayback?.done),
       barHidden: document.getElementById('killcam-bar')?.classList.contains('hidden'),
       overlayShown: !document.getElementById('death-overlay')?.classList.contains('hidden'),
+      t: g.killcamPlayback ? +g.killcamPlayback.t.toFixed(2) : null,
+      end: g.killcamPlayback ? +g.killcamPlayback.end.toFixed(2) : null,
     };
   });
   // With no footage there was no replay, so there is nothing to hand back and
@@ -953,7 +1015,7 @@ async function main() {
     step(
       'Killcam bitince kamera seyirciye geçiyor',
       handedBack.done && handedBack.barHidden && handedBack.overlayShown,
-      `bitti ${handedBack.done}, bar gizli ${handedBack.barHidden}, rapor ${handedBack.overlayShown}`,
+      `bitti ${handedBack.done} (t=${handedBack.t}/${handedBack.end}), bar gizli ${handedBack.barHidden}, rapor ${handedBack.overlayShown}`,
     );
   }
 

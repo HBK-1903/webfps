@@ -116,7 +116,7 @@ npm run sim -- normal 7 3   # zorluk, seed, maç sayısı ile headless maç sim�
 | `F3` | Hata ayıklama katmanı (bot durumları, şeritler, konumlar, siper/çömelik/destek etiketleri, hedefler) |
 | Pencere odağı kaybı | Otomatik duraklatma (input ve botlar durur) |
 
-Ayarlar: fare hassasiyeti, **nişan (ADS) hassasiyet çarpanı**, ses düzeyi, görüş açısı (FOV), grafik kalite, silah sarsıntısı açık/kapalı, **dikey ekseni ters çevir**.
+Ayarlar: fare hassasiyeti, **nişan (ADS) hassasiyet çarpanı**, ses düzeyi, görüş açısı (FOV), grafik kalite, silah sarsıntısı açık/kapalı, **dikey ekseni ters çevir**, **nişangah rengi/boyutu/boşluğu/merkez noktası**.
 Hepsi `localStorage`'da saklanır ve yeniden açılışta korunur.
 
 ---

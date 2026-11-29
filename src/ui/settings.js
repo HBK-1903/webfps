@@ -34,6 +34,15 @@ export function sanitize(input) {
   // written before these existed must not come back as NaN sensitivity.
   out.invertY = Boolean(input.invertY);
   out.adsSensitivity = clamp(input.adsSensitivity, SETTINGS_LIMITS.adsSensitivity, DEFAULT_SETTINGS.adsSensitivity);
+  // The colour is validated against a known set, never passed through: it lands
+  // on a CSS custom property, and an arbitrary string there is not a config
+  // value, it is an injection point.
+  out.crosshairColor = SETTINGS_LIMITS.crosshairColors.includes(input.crosshairColor)
+    ? input.crosshairColor
+    : DEFAULT_SETTINGS.crosshairColor;
+  out.crosshairSize = Math.round(clamp(input.crosshairSize, SETTINGS_LIMITS.crosshairSize, DEFAULT_SETTINGS.crosshairSize));
+  out.crosshairGap = Math.round(clamp(input.crosshairGap, SETTINGS_LIMITS.crosshairGap, DEFAULT_SETTINGS.crosshairGap));
+  out.crosshairDot = input.crosshairDot === undefined ? DEFAULT_SETTINGS.crosshairDot : Boolean(input.crosshairDot);
   out.difficulty = ['easy', 'normal', 'hard'].includes(input.difficulty) ? input.difficulty : DEFAULT_SETTINGS.difficulty;
   return out;
 }

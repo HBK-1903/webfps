@@ -45,6 +45,7 @@ import { createHud } from './ui/hud.js';
 import { createAudio, soundPlacement } from './ui/audio.js';
 import { loadSettings, saveSettings, sanitize } from './ui/settings.js';
 import { enterGameFullscreen, exitGameFullscreen, isFullscreen, keyboardLockSupported, watchFullscreen } from './ui/fullscreen.js';
+import { applyCrosshair } from './ui/crosshair.js';
 import GUI from 'lil-gui';
 import { WEAPONS as TUNING_WEAPONS, DIFFICULTY as TUNING_DIFFICULTY, PLAYER as TUNING_PLAYER, COMBAT as TUNING_COMBAT } from './core/config.js';
 import { setDifficulty } from './core/game.js';
@@ -519,6 +520,13 @@ function syncSettingsUI(s) {
   $('ads-sense-value').textContent = Number(s.adsSensitivity).toFixed(2);
   $('invert-y').checked = s.invertY;
   $('invert-y-value').textContent = s.invertY ? 'AÇIK' : 'KAPALI';
+  $('ch-color').value = s.crosshairColor;
+  $('ch-size').value = String(s.crosshairSize);
+  $('ch-size-value').textContent = String(s.crosshairSize);
+  $('ch-gap').value = String(s.crosshairGap);
+  $('ch-gap-value').textContent = String(s.crosshairGap);
+  $('ch-dot').checked = s.crosshairDot;
+  $('ch-dot-value').textContent = s.crosshairDot ? 'AÇIK' : 'KAPALI';
   for (const card of document.querySelectorAll('.diff-card')) {
     card.classList.toggle('selected', card.dataset.difficulty === s.difficulty);
   }
@@ -533,6 +541,10 @@ function readSettingsUI() {
     shake: $('shake').checked,
     invertY: $('invert-y').checked,
     adsSensitivity: Number($('ads-sense').value),
+    crosshairColor: $('ch-color').value,
+    crosshairSize: Number($('ch-size').value),
+    crosshairGap: Number($('ch-gap').value),
+    crosshairDot: $('ch-dot').checked,
     difficulty: document.querySelector('.diff-card.selected')?.dataset.difficulty || app.settings.difficulty,
   });
 }
@@ -542,6 +554,7 @@ function applySettings(s, { persist = true } = {}) {
   app.audio.setVolume(s.volume);
   applyQuality(app.scene, s.quality);
   if (app.game) app.game.shake = s.shake;
+  applyCrosshair(document.getElementById('crosshair'), s);
   if (persist) saveSettings(s);
   syncSettingsUI(s);
 }
@@ -672,6 +685,22 @@ function bindUI() {
   });
   $('invert-y').addEventListener('change', (e) => {
     $('invert-y-value').textContent = e.target.checked ? 'AÇIK' : 'KAPALI';
+  });
+  // Crosshair controls preview live: the player is looking at the crosshair
+  // while dragging, so waiting for UYGULA would hide the thing being tuned.
+  const previewCrosshair = () => applyCrosshair($('crosshair'), sanitize({ ...readSettingsUI() }));
+  $('ch-color').addEventListener('change', previewCrosshair);
+  $('ch-size').addEventListener('input', (e) => {
+    $('ch-size-value').textContent = e.target.value;
+    previewCrosshair();
+  });
+  $('ch-gap').addEventListener('input', (e) => {
+    $('ch-gap-value').textContent = e.target.value;
+    previewCrosshair();
+  });
+  $('ch-dot').addEventListener('change', (e) => {
+    $('ch-dot-value').textContent = e.target.checked ? 'AÇIK' : 'KAPALI';
+    previewCrosshair();
   });
 }
 

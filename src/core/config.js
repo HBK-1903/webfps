@@ -200,6 +200,13 @@ export const DEFAULT_SETTINGS = {
   // feels faster than hip fire no matter how the base value is tuned.
   invertY: false,
   adsSensitivity: 0.7,
+  // Crosshair. Every browser shooter lets players tune this, and it is not
+  // cosmetic: a crosshair that disappears against a pale wall costs kills. A
+  // bright green dot is the common competitive choice, so that is the default.
+  crosshairColor: '#54ff9f',
+  crosshairSize: 7,
+  crosshairGap: 6,
+  crosshairDot: true,
 };
 
 export const SETTINGS_LIMITS = {
@@ -207,5 +214,12 @@ export const SETTINGS_LIMITS = {
   volume: { min: 0, max: 1 },
   fov: { min: 65, max: 100 },
   adsSensitivity: { min: 0.3, max: 1.5 },
+  crosshairSize: { min: 3, max: 14 },
+  crosshairGap: { min: 0, max: 16 },
+  // Any #rrggbb. Kept as a whitelist rather than "anything goes" because this
+  // value reaches a CSS property directly.
+  crosshairColors: [
+    '#54ff9f', '#ffffff', '#4fd1c5', '#ffd166', '#ff5d5d', '#6ea8ff',
+  ],
   qualities: ['low', 'medium', 'high'],
 };
