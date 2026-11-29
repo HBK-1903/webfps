@@ -449,3 +449,30 @@ test('game keys swallow the browser default so shortcuts do not fire', async () 
 
   assert.equal(errors.length, 0, `unexpected errors: ${errors.map(String).join(', ')}`);
 });
+
+// Fullscreen + Keyboard Lock is the only sanctioned way to get Ctrl+W back from
+// the browser. jsdom has neither API, so what is testable here is the wiring:
+// the key is bound, the button exists, and a browser that refuses nothing
+// crashes. The API contract itself is covered in tests/fullscreen.test.js.
+
+test('F10 toggles fullscreen and the refused case is handled', async () => {
+  const { window, errors } = bootApp();
+  installRaf(window);
+  await new Promise((r) => setTimeout(r, 30));
+
+  // jsdom has no requestFullscreen; the game must report and carry on.
+  const key = (code) =>
+    window.dispatchEvent(new window.KeyboardEvent('keydown', { code, bubbles: true, cancelable: true }));
+  key('F10');
+  await new Promise((r) => setTimeout(r, 20));
+  assert.ok(!window.document.fullscreenElement, 'jsdom tam ekran vermemeli');
+  assert.equal(errors.length, 0, `reddedilen tam ekran çökmemeli: ${errors.map(String).join(', ')}`);
+
+  // The settings screen offers it as a button too.
+  click(window, '[data-action="settings"]');
+  const btn = window.document.querySelector('[data-action="toggle-fullscreen"]');
+  assert.ok(btn, 'tam ekran düğmesi yok');
+  btn.dispatchEvent(new window.MouseEvent('click', { bubbles: true, button: 0 }));
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(errors.length, 0, `düğme çökmemeli: ${errors.map(String).join(', ')}`);
+});

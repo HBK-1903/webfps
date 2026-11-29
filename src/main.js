@@ -44,6 +44,7 @@ import { applyCameraAngles } from './render/math.js';
 import { createHud } from './ui/hud.js';
 import { createAudio, soundPlacement } from './ui/audio.js';
 import { loadSettings, saveSettings, sanitize } from './ui/settings.js';
+import { enterGameFullscreen, exitGameFullscreen, isFullscreen, keyboardLockSupported, watchFullscreen } from './ui/fullscreen.js';
 import GUI from 'lil-gui';
 import { WEAPONS as TUNING_WEAPONS, DIFFICULTY as TUNING_DIFFICULTY, PLAYER as TUNING_PLAYER, COMBAT as TUNING_COMBAT } from './core/config.js';
 import { setDifficulty } from './core/game.js';
@@ -113,6 +114,7 @@ function boot() {
 
   bindUI();
   bindInput(canvas);
+  setupFullscreenWatch();
 
   // Installed-app support. On file:// this is a no-op, so the offline
   // single-file build keeps working exactly as before.
@@ -594,6 +596,11 @@ function bindUI() {
         showToast('Ayarlar kaydedildi');
         showScreen(app.settingsReturn || 'menu');
         break;
+      case 'toggle-fullscreen':
+        // Deliberately does not navigate: the player stays on the settings
+        // screen so they can see that the browser granted (or refused) it.
+        toggleGameFullscreen();
+        break;
       case 'menu':
         goToMenu();
         break;
@@ -746,6 +753,12 @@ function bindInput(canvas) {
       app.debugEl.classList.toggle('hidden', !app.debug);
       // Never let bots be invisible to the player without telling them.
       if (app.debug) showToast('Hata ayıklama katmanı açık (bilgi amaçlı)', 2000);
+      return;
+    }
+    if (e.code === 'F10') {
+      // F11 belongs to the browser; F10 is ours and works in any state.
+      e.preventDefault();
+      toggleGameFullscreen();
       return;
     }
     if (e.code === 'Escape') {
@@ -1280,6 +1293,54 @@ function buildTuningPanel() {
   app.tuningGui = gui;
   // Keep panel values in sync with the config at first open.
   void m;
+}
+
+/**
+ * Fullscreen plus Keyboard Lock, so the shortcuts no page may intercept
+ * (Ctrl+W above all) reach the game instead of the browser.
+ *
+ * The lock is Chromium-only and needs a real user gesture, so this is wired to
+ * a keypress and a menu button rather than called automatically. Whatever the
+ * browser actually granted is reported back to the player: claiming a lock that
+ * was refused would leave them crouch-walking into a closed tab again.
+ */
+async function toggleGameFullscreen() {
+  if (isFullscreen(document)) {
+    const left = await exitGameFullscreen();
+    if (left) showToast('Tam ekrandan çıkıldı', 1400);
+    return;
+  }
+  const res = await enterGameFullscreen();
+  if (!res.fullscreen) {
+    showToast('Tam ekran reddedildi (tarayıcı izin vermedi)', 2200);
+    return;
+  }
+  if (res.locked) {
+    showToast('Tam ekran + klavye kilidi açık — Ctrl+W artık oyuna geliyor', 2600);
+  } else if (res.reason === 'no-keyboard-lock') {
+    // Firefox / Safari. Fullscreen still helps, but be honest about the gap.
+    showToast('Tam ekran açık — bu tarayıcıda klavye kilidi yok, Ctrl+W sekmeyi kapatabilir', 3200);
+  } else {
+    showToast('Tam ekran açık (klavye kilidi alınamadı)', 2200);
+  }
+}
+
+// The keyboard lock only exists while the document is fullscreen. A player can
+// leave fullscreen behind our back (F11, Escape, the browser's own UI), and the
+// moment that happens Ctrl+W is the browser's again. Say so once, rather than
+// letting them find out by losing a tab mid-round.
+function setupFullscreenWatch() {
+  let wasLocked = false;
+  watchFullscreen((full) => {
+    if (full) {
+      wasLocked = keyboardLockSupported(window);
+      return;
+    }
+    if (wasLocked) {
+      wasLocked = false;
+      showToast('Tam ekrandan çıkıldı — klavye kilidi kapandı', 2400);
+    }
+  });
 }
 
 function toggleTuningPanel() {
