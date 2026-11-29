@@ -194,11 +194,18 @@ export const DEFAULT_SETTINGS = {
   shake: true,
   difficulty: 'normal',
   fov: 78,
+  // Every shooter on the web ships these two. `invertY` is muscle memory for a
+  // large minority of players, and an ADS multiplier is how you keep the same
+  // effective sensitivity once the FOV narrows — without it, aiming down sights
+  // feels faster than hip fire no matter how the base value is tuned.
+  invertY: false,
+  adsSensitivity: 0.7,
 };
 
 export const SETTINGS_LIMITS = {
   sensitivity: { min: 0.2, max: 3.0 },
   volume: { min: 0, max: 1 },
   fov: { min: 65, max: 100 },
+  adsSensitivity: { min: 0.3, max: 1.5 },
   qualities: ['low', 'medium', 'high'],
 };

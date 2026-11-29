@@ -515,6 +515,10 @@ function syncSettingsUI(s) {
   $('quality').value = s.quality;
   $('shake').checked = s.shake;
   $('shake-value').textContent = s.shake ? 'AÇIK' : 'KAPALI';
+  $('ads-sense').value = String(s.adsSensitivity);
+  $('ads-sense-value').textContent = Number(s.adsSensitivity).toFixed(2);
+  $('invert-y').checked = s.invertY;
+  $('invert-y-value').textContent = s.invertY ? 'AÇIK' : 'KAPALI';
   for (const card of document.querySelectorAll('.diff-card')) {
     card.classList.toggle('selected', card.dataset.difficulty === s.difficulty);
   }
@@ -527,6 +531,8 @@ function readSettingsUI() {
     fov: Number($('fov').value),
     quality: $('quality').value,
     shake: $('shake').checked,
+    invertY: $('invert-y').checked,
+    adsSensitivity: Number($('ads-sense').value),
     difficulty: document.querySelector('.diff-card.selected')?.dataset.difficulty || app.settings.difficulty,
   });
 }
@@ -660,6 +666,12 @@ function bindUI() {
   });
   $('shake').addEventListener('change', (e) => {
     $('shake-value').textContent = e.target.checked ? 'AÇIK' : 'KAPALI';
+  });
+  $('ads-sense').addEventListener('input', (e) => {
+    $('ads-sense-value').textContent = Number(e.target.value).toFixed(2);
+  });
+  $('invert-y').addEventListener('change', (e) => {
+    $('invert-y-value').textContent = e.target.checked ? 'AÇIK' : 'KAPALI';
   });
 }
 
@@ -905,7 +917,10 @@ function bindInput(canvas) {
   document.addEventListener('mousemove', (e) => {
     if (app.state !== 'playing' || !app.game) return;
     if (!isPointerLocked()) return;
-    addLookInput(app.game, e.movementX || 0, e.movementY || 0, app.settings.sensitivity);
+    addLookInput(app.game, e.movementX || 0, e.movementY || 0, app.settings.sensitivity, {
+      adsSensitivity: app.settings.adsSensitivity,
+      invertY: app.settings.invertY,
+    });
     addSway(app.viewmodel, e.movementX || 0, e.movementY || 0);
   });
 

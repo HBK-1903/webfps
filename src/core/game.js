@@ -247,12 +247,24 @@ function pruneContacts(game) {
   }
 }
 
-export function addLookInput(game, dxPixels, dyPixels, sensitivity) {
+/**
+ * Apply a mouse delta to the camera.
+ *
+ * @param {object} opts
+ * @param {number} [opts.adsSensitivity] multiplier while aiming down sights
+ * @param {boolean} [opts.invertY] flip the vertical axis
+ *
+ * The ADS multiplier exists because narrowing the FOV makes the same mouse
+ * movement cover less of the screen: without it, aiming down sights feels
+ * faster than hip fire however the base sensitivity is tuned.
+ */
+export function addLookInput(game, dxPixels, dyPixels, sensitivity, { adsSensitivity = 1, invertY = false } = {}) {
   if (game.paused) return;
   if (!game.player.alive) return;
   // 0.022 deg per pixel at sensitivity 1 is a comfortable desktop default.
-  const scale = 0.022 * sensitivity;
-  addLook(game.pc, dxPixels * scale, dyPixels * scale);
+  let scale = 0.022 * sensitivity;
+  if (game.pc.ads) scale *= adsSensitivity;
+  addLook(game.pc, dxPixels * scale, invertY ? -dyPixels * scale : dyPixels * scale);
 }
 
 export function setInput(game, patch) {

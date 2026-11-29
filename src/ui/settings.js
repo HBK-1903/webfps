@@ -30,6 +30,10 @@ export function sanitize(input) {
   out.fov = clamp(input.fov, SETTINGS_LIMITS.fov, DEFAULT_SETTINGS.fov);
   out.quality = SETTINGS_LIMITS.qualities.includes(input.quality) ? input.quality : DEFAULT_SETTINGS.quality;
   out.shake = Boolean(input.shake);
+  // Absent means "off"/default rather than false-y garbage: an old save file
+  // written before these existed must not come back as NaN sensitivity.
+  out.invertY = Boolean(input.invertY);
+  out.adsSensitivity = clamp(input.adsSensitivity, SETTINGS_LIMITS.adsSensitivity, DEFAULT_SETTINGS.adsSensitivity);
   out.difficulty = ['easy', 'normal', 'hard'].includes(input.difficulty) ? input.difficulty : DEFAULT_SETTINGS.difficulty;
   return out;
 }

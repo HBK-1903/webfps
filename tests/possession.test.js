@@ -8,7 +8,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { createGame, updateGame, possessTeammate, hudState, restartMatch } from '../src/core/game.js';
+import { createGame, updateGame, possessTeammate, hudState, restartMatch, addLookInput } from '../src/core/game.js';
+import { sanitize } from '../src/ui/settings.js';
 import { resetActorIds } from '../src/core/actor.js';
 import { registerDamage } from '../src/core/match.js';
 
@@ -326,4 +327,66 @@ test('kills shown on the scoreboard are the real ones', () => {
   const dead = [...state.roster.A, ...state.roster.B].find((r) => r.id === victim.id);
   assert.equal(dead.deaths, 1);
   assert.equal(dead.alive, false);
+});
+
+// ── aim settings ────────────────────────────────────────────────────────────
+// invertY and an ADS sensitivity multiplier are standard in every web shooter,
+// and both are easy to wire up in a way that looks right and does nothing. The
+// tests drive the real entry point and read the camera pitch.
+
+test('invertY flips the vertical axis and nothing else', () => {
+  const down = freshGame(41);
+  addLookInput(down, 0, 100, 1.0, { invertY: false });
+  const pitchNormal = down.pc.pitch;
+
+  const inv = freshGame(41);
+  addLookInput(inv, 0, 100, 1.0, { invertY: true });
+  const pitchInverted = inv.pc.pitch;
+
+  assert.ok(Math.abs(pitchNormal) > 0.01, 'normal bakış hiç pitch değiştirmedi');
+  assert.ok(Math.abs(pitchInverted + pitchNormal) < 1e-9, `ters çevirme simetrik değil: ${pitchNormal} vs ${pitchInverted}`);
+
+  // Yatay eksen etkilenmemeli.
+  const a = freshGame(41);
+  addLookInput(a, 100, 0, 1.0, { invertY: false });
+  const b = freshGame(41);
+  addLookInput(b, 100, 0, 1.0, { invertY: true });
+  assert.ok(Math.abs(a.pc.yaw - b.pc.yaw) < 1e-9, 'invertY yatay ekseni de değiştirdi');
+});
+
+test('the ADS multiplier only applies while aiming down sights', () => {
+  const hip = freshGame(42);
+  addLookInput(hip, 100, 0, 1.0, { adsSensitivity: 0.5 });
+  const hipYaw = Math.abs(hip.pc.yaw);
+
+  const ads = freshGame(42);
+  ads.pc.ads = true;
+  addLookInput(ads, 100, 0, 1.0, { adsSensitivity: 0.5 });
+  const adsYaw = Math.abs(ads.pc.yaw);
+
+  assert.ok(hipYaw > 0, 'nişansız bakış hiç dönmedi');
+  assert.ok(adsYaw > 0, 'nişanlı bakış hiç dönmedi');
+  // 0.5 must mean half the movement, not "slower by some amount".
+  assert.ok(Math.abs(adsYaw / hipYaw - 0.5) < 1e-6, `çarpan uygulanmadı: ${adsYaw / hipYaw}`);
+});
+
+test('a multiplier of 1 leaves aiming down sights unchanged', () => {
+  const hip = freshGame(43);
+  addLookInput(hip, 80, 40, 1.0, { adsSensitivity: 1 });
+  const ads = freshGame(43);
+  ads.pc.ads = true;
+  addLookInput(ads, 80, 40, 1.0, { adsSensitivity: 1 });
+  assert.ok(Math.abs(hip.pc.yaw - ads.pc.yaw) < 1e-9);
+  assert.ok(Math.abs(hip.pc.pitch - ads.pc.pitch) < 1e-9);
+});
+
+test('old save files without the new settings still load', () => {
+  // Written before invertY/adsSensitivity existed.
+  const old = sanitize({ sensitivity: 2, volume: 0.4, quality: 'low', shake: false, fov: 90, difficulty: 'hard' });
+  assert.equal(old.invertY, false);
+  assert.equal(old.adsSensitivity, 0.7);
+  assert.ok(Number.isFinite(old.sensitivity));
+  // And garbage is clamped rather than trusted.
+  assert.equal(sanitize({ adsSensitivity: 99 }).adsSensitivity, 1.5);
+  assert.equal(sanitize({ adsSensitivity: -5 }).adsSensitivity, 0.3);
 });
