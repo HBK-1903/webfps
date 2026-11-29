@@ -982,6 +982,20 @@ export function drainSounds(game) {
 }
 
 /** Everything the HUD needs in one object. */
+/** Scoreboard rows for one team. No coordinates — see the note at the call site. */
+function rosterFor(match, team) {
+  return match.actors
+    .filter((a) => a.team === team)
+    .map((a) => ({
+      id: a.id,
+      name: a.name,
+      kills: a.kills || 0,
+      deaths: a.deaths || 0,
+      alive: a.alive,
+      isPlayer: Boolean(a.isPlayer),
+    }));
+}
+
 export function hudState(game) {
   const p = game.player;
   const w = activeWeapon(p.loadout);
@@ -1015,6 +1029,15 @@ export function hudState(game) {
       // are deliberately absent — they arrive through `contacts` instead.
       .map((a) => ({ id: a.id, name: a.name, alive: a.alive, isPlayer: a.isPlayer, health: Math.round(a.health), x: a.x, z: a.z })),
     enemiesAlive: aliveCount(game.match, p.team === 'A' ? 'B' : 'A'),
+    // Scoreboard roster (Tab). Kills and deaths for both teams, because that is
+    // public information in every shooter with a scoreboard. Positions of the
+    // enemy team are deliberately absent: a held key must never become a wall
+    // hack, and `teamMates` above is the only place coordinates are allowed to
+    // leave the simulation.
+    roster: {
+      A: rosterFor(game.match, 'A'),
+      B: rosterFor(game.match, 'B'),
+    },
     difficulty: game.match.difficulty,
     paused: game.paused,
     // Tactical-map inputs. `contacts` is the player's side's knowledge of enemy

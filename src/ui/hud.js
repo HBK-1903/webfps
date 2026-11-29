@@ -16,6 +16,14 @@ const $ = (id) => document.getElementById(id);
 export function createHud() {
   const el = {
     hud: $('hud'),
+    // Scoreboard lives outside #hud on purpose: it covers the Screen and must
+    // stay readable while the HUD fades during a killcam.
+    scoreboard: $('scoreboard'),
+    sbTeamA: $('sb-team-a'),
+    sbTeamB: $('sb-team-b'),
+    sbScore: $('sb-score'),
+    sbTableA: $('sb-table-a'),
+    sbTableB: $('sb-table-b'),
     scoreA: $('score-a'),
     scoreB: $('score-b'),
     roundLabel: $('round-label'),
@@ -280,11 +288,63 @@ export function createHud() {
     listEl.replaceChildren(frag);
   }
 
+  // Rendering the scoreboard rebuilds two small tables, so it only runs when the
+  // numbers changed — Tab is held, meaning this would otherwise run every frame.
+  let sbKey = '';
+  function renderScoreboard(state) {
+    if (!el.scoreboard) return;
+    const roster = state.roster || { A: [], B: [] };
+    const key = [
+      state.scores.A, state.scores.B,
+      ...roster.A.map((a) => `${a.id}:${a.kills}:${a.deaths}:${a.alive ? 1 : 0}`),
+      ...roster.B.map((a) => `${a.id}:${a.kills}:${a.deaths}:${a.alive ? 1 : 0}`),
+    ].join('|');
+    if (key === sbKey) return;
+    sbKey = key;
+
+    setText(el.sbScore, `${state.scores.A} — ${state.scores.B}`);
+    setText(el.sbTeamA, state.teamNames.A);
+    setText(el.sbTeamB, state.teamNames.B);
+
+    for (const [tableEl, rows] of [[el.sbTableA, roster.A], [el.sbTableB, roster.B]]) {
+      if (!tableEl) continue;
+      const body = tableEl.querySelector('tbody');
+      const frag = document.createDocumentFragment();
+      for (const a of rows) {
+        const tr = document.createElement('tr');
+        tr.className = `${a.isPlayer ? 'me' : ''} ${a.alive ? '' : 'dead'}`.trim();
+        const name = document.createElement('td');
+        name.textContent = a.name;
+        const k = document.createElement('td');
+        k.textContent = String(a.kills);
+        const d = document.createElement('td');
+        d.textContent = String(a.deaths);
+        tr.append(name, k, d);
+        frag.appendChild(tr);
+      }
+      body.replaceChildren(frag);
+    }
+  }
+
   return {
     el,
     show(visible) {
       el.hud.classList.toggle('hidden', !visible);
       el.hud.setAttribute('aria-hidden', String(!visible));
+    },
+    /**
+     * Show or hide the Tab scoreboard. Kept separate from `update` because it is
+     * a held-key overlay, not part of the per-frame HUD layout.
+     */
+    showScoreboard(visible, state) {
+      if (!el.scoreboard) return;
+      if (visible && state) renderScoreboard(state);
+      el.scoreboard.classList.toggle('hidden', !visible);
+      el.scoreboard.setAttribute('aria-hidden', String(!visible));
+    },
+    setTeams(names) {
+      setText(el.sbTeamA, names.A);
+      setText(el.sbTeamB, names.B);
     },
     update(state) {
       const p = state;

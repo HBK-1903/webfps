@@ -110,6 +110,7 @@ npm run sim -- normal 7 3   # zorluk, seed, maç sayısı ile headless maç sim�
 | `Q` / `E` | Ölünce: seyirci kamerasını gez |
 | `F` | Ölünce: ekrandaki takım arkadaşını devral (CS2 tarzı) |
 | `F10` | Tam ekran + klavye kilidi (Ctrl+W'yi oyuna verir) |
+| `Tab` (basılı tut) | Skor tablosu — iki takımın öldürme/ölüm sayıları |
 | `Esc` | Duraklat / devam |
 | `F2` | Denge ayar paneli — can/zırh/kafa çarpanı, bot nişan hatası, silah hasarı/atış hızı canlı ayarlanır |
 | `F3` | Hata ayıklama katmanı (bot durumları, şeritler, konumlar, siper/çömelik/destek etiketleri, hedefler) |

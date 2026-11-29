@@ -215,6 +215,11 @@ function goToMenu() {
 
 function pauseGame() {
   if (app.state !== 'playing' || !app.game) return;
+  // A held Tab must not stay open over the pause menu.
+  if (app.scoreboardOpen) {
+    app.scoreboardOpen = false;
+    if (app.hud) app.hud.showScoreboard(false);
+  }
   setPaused(app.game, true);
   app.state = 'paused';
   exitPointerLock();
@@ -755,6 +760,17 @@ function bindInput(canvas) {
       if (app.debug) showToast('Hata ayıklama katmanı açık (bilgi amaçlı)', 2000);
       return;
     }
+    if (e.code === 'Tab') {
+      // Held, like every browser FPS. preventDefault is essential: Tab would
+      // otherwise move focus out of the canvas and the game would stop hearing
+      // the keyboard.
+      e.preventDefault();
+      if (app.state === 'playing' && app.game) {
+        app.hud.showScoreboard(true, hudState(app.game));
+        app.scoreboardOpen = true;
+      }
+      return;
+    }
     if (e.code === 'F10') {
       // F11 belongs to the browser; F10 is ours and works in any state.
       e.preventDefault();
@@ -820,6 +836,11 @@ function bindInput(canvas) {
   window.addEventListener('keyup', (e) => {
     keys.delete(e.code);
     updateMoveInput();
+    if (e.code === 'Tab' && app.scoreboardOpen) {
+      e.preventDefault();
+      app.scoreboardOpen = false;
+      app.hud.showScoreboard(false);
+    }
     // Symmetric with keydown: releasing a key the game owns must not fall
     // through to the page either (Ctrl on its own opens nothing, but a
     // half-released combo can still trigger a browser action).
@@ -1008,6 +1029,9 @@ function afterGameUpdate(dt) {
   const game = app.game;
   const snap = hudState(game);
   app.hud.update(snap, dt);
+  // A held Tab keeps the scoreboard live: kills land while you are looking at
+  // it, which is the whole point of holding the key instead of opening a menu.
+  if (app.scoreboardOpen) app.hud.showScoreboard(true, snap);
 
   // Audio cues raised by the core.
   for (const s of drainSounds(game)) {

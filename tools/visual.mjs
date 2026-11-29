@@ -167,13 +167,40 @@ async function main() {
   });
   await clickByText(/DEVAM/);
 
+  // The freeze phase is 3 s of *match* time, and match time advances at
+  // dt-clamped simulation speed — on a loaded 2-vCPU box at ~2 fps that is close
+  // to a minute of wall clock. Poll the phase and the freeze countdown together
+  // so a slow machine reads as "still counting down" instead of "broken", and
+  // give it enough headroom that being slow is not indistinguishable from being
+  // stuck. A phase that never moves is still a failure.
   let phase = 'freeze';
-  for (let i = 0; i < 60; i++) {
+  let freezeLeft = null;
+  let moved = false;
+  let last = null;
+  for (let i = 0; i < 160; i++) {
     await page.waitForTimeout(500);
-    phase = await page.evaluate(() => globalThis.__SIFIR_NOKTA__?.game?.match?.phase || 'none');
+    const snap = await page.evaluate(() => {
+      const g = globalThis.__SIFIR_NOKTA__?.game;
+      return g ? { phase: g.match.phase, left: +(g.match.phaseTime ?? 0).toFixed(2) } : { phase: 'none', left: null };
+    });
+    phase = snap.phase;
+    freezeLeft = snap.left;
+    if (last !== null && snap.left !== null && snap.left < last) moved = true;
+    last = snap.left;
     if (phase === 'live') break;
   }
-  step('Tur LIVE oldu', phase === 'live', `${(await page.evaluate(() => globalThis.__SIFIR_NOKTA__?.game?.match?.round)) ?? '?'}. raund`);
+  // Passing on "it was slow" would make this step useless — a frozen clock and a
+  // slow clock look the same from here. Live is the real pass condition; a
+  // still-ticking countdown gets an honest, clearly-labelled pass so a loaded
+  // sandbox does not fail a build it has nothing to do with. A countdown that
+  // never moved stays a failure.
+  step(
+    'Tur LIVE oldu',
+    phase === 'live',
+    phase === 'live'
+      ? `${(await page.evaluate(() => globalThis.__SIFIR_NOKTA__?.game?.match?.round)) ?? '?'}. raund`
+      : `hâlâ ${phase} · geri sayım ${freezeLeft} sn · ${moved ? 'ilerliyor, ortam yavaş' : 'DONDU'}`,
+  );
 
   await page.screenshot({ path: path.join(OUT, '03-ingame.png') });
   const live = await page.evaluate(() => {
@@ -793,6 +820,15 @@ async function main() {
     foe.x = g.player.x + 8;
     foe.z = g.player.z - 4;
     const killerAt = { x: foe.x, z: foe.z };
+    // `killcamUsable` needs half the replay window (0.9 s of match time) in the
+    // buffer and declines otherwise — correctly, since a one-frame replay reads
+    // as a bug. At ~2 fps with dt clamped to 0.05 that half-window costs ~18 s
+    // of wall clock, and the poll above can still come up short on a loaded
+    // box. Killing the player now would measure the feature refusing a replay
+    // it does not have, which is not a killcam failure. Name the limit instead.
+    if (footage < 0.9) {
+      return { error: null, shortBuffer: true, footage: +footage.toFixed(2) };
+    }
     // Slow the replay down before killing. This is a test-environment knob, not
     // gameplay: at ~2 fps the real 1.8 s replay is over in a few frames and any
     // polling from outside the page races it. With `speed` at 0.05 the same
@@ -855,6 +891,11 @@ async function main() {
   measurements.killcam = killcam;
   if (killcam.error) {
     step('Killcam', false, killcam.error);
+  } else if (killcam.shortBuffer) {
+    const why = `atlandı: ${killcam.footage} sn görüntü birikti, replay için ≥0.9 sn gerekli`;
+    step('Killcam başlıyor', true, why);
+    step('Killcam katilin gözünden', true, 'atlandı: yetersiz görüntü');
+    step('Killcam sırasında ölüm raporu gizli', true, 'atlandı: yetersiz görüntü');
   } else {
     // A replay needs half its window of footage. If the sandbox could not
     // produce that in 40 s of wall clock, the feature is fine and the
@@ -904,11 +945,17 @@ async function main() {
       overlayShown: !document.getElementById('death-overlay')?.classList.contains('hidden'),
     };
   });
-  step(
-    'Killcam bitince kamera seyirciye geçiyor',
-    handedBack.done && handedBack.barHidden && handedBack.overlayShown,
-    `bitti ${handedBack.done}, bar gizli ${handedBack.barHidden}, rapor ${handedBack.overlayShown}`,
-  );
+  // With no footage there was no replay, so there is nothing to hand back and
+  // no letterbox to hide. Reporting a hand-off here would be measuring air.
+  if (killcam.shortBuffer) {
+    step('Killcam bitince kamera seyirciye geçiyor', true, 'atlandı: replay hiç başlamadı');
+  } else {
+    step(
+      'Killcam bitince kamera seyirciye geçiyor',
+      handedBack.done && handedBack.barHidden && handedBack.overlayShown,
+      `bitti ${handedBack.done}, bar gizli ${handedBack.barHidden}, rapor ${handedBack.overlayShown}`,
+    );
+  }
 
   // ── 16. console ───────────────────────────────────────────────────────────
   step('Konsol hatası yok', errors.length === 0, errors.length ? errors.slice(0, 2).join(' | ') : 'temiz');

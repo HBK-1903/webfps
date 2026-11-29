@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 
 import { createGame, updateGame, possessTeammate, hudState, restartMatch } from '../src/core/game.js';
 import { resetActorIds } from '../src/core/actor.js';
+import { registerDamage } from '../src/core/match.js';
 
 function freshGame(seed = 21) {
   resetActorIds();
@@ -278,4 +279,51 @@ test('the same seed produces the same effects, not just the same score', () => {
   assert.ok(a.sparks && a.sparks.length > 0, 'hiç kıvılcım üretilmedi');
   assert.deepEqual(a.marks, b.marks, 'kurşun izleri deterministik değil');
   assert.deepEqual(a.sparks, b.sparks, 'kıvılcımlar deterministik değil (Math.random sızmış)');
+});
+
+// ── scoreboard roster ───────────────────────────────────────────────────────
+// Tab opens a scoreboard with kills and deaths for both teams. That is public
+// information, but coordinates are not: the enemy roster must never carry a
+// position, or a held key becomes a wall hack. `teamMates` already exposes ally
+// positions for the minimap; `roster` is the one that must stay clean.
+
+test('the roster carries kills and deaths for both teams', () => {
+  const game = freshGame(31);
+  const state = hudState(game);
+  assert.equal(state.roster.A.length, 5);
+  assert.equal(state.roster.B.length, 5);
+  for (const row of [...state.roster.A, ...state.roster.B]) {
+    assert.equal(typeof row.kills, 'number');
+    assert.equal(typeof row.deaths, 'number');
+    assert.equal(typeof row.alive, 'boolean');
+    assert.equal(typeof row.name, 'string');
+  }
+  // The player is marked so the scoreboard can highlight their row.
+  assert.equal(state.roster.A.filter((r) => r.isPlayer).length, 1);
+});
+
+test('the enemy roster never leaks a position', () => {
+  const game = freshGame(32);
+  run(game, 3); // let bots move so a leaked coordinate would be non-zero
+  const state = hudState(game);
+  const enemy = JSON.stringify(state.roster.B);
+  for (const field of ['x', 'z', 'yaw', 'pitch']) {
+    assert.ok(!enemy.includes(`"${field}"`), `düşman listesi ${field} alanı içeriyor: ${enemy}`);
+  }
+  // Allies may carry positions (the minimap needs them); enemies may not.
+  assert.deepEqual(Object.keys(state.roster.B[0]).sort(), ['alive', 'deaths', 'id', 'isPlayer', 'kills', 'name']);
+});
+
+test('kills shown on the scoreboard are the real ones', () => {
+  const game = freshGame(33);
+  const killer = teammates(game)[0];
+  const victim = game.match.actors.find((a) => a.team !== killer.team);
+  registerDamage(game.match, killer, victim, { killed: true, healthLost: 100, headshot: false });
+  run(game, 0.05);
+  const state = hudState(game);
+  const row = [...state.roster.A, ...state.roster.B].find((r) => r.id === killer.id);
+  assert.equal(row.kills, 1, 'öldürme skor tablosuna yansımadı');
+  const dead = [...state.roster.A, ...state.roster.B].find((r) => r.id === victim.id);
+  assert.equal(dead.deaths, 1);
+  assert.equal(dead.alive, false);
 });

@@ -343,6 +343,29 @@
         </div>
       </div>
 
+      <!-- Scoreboard. Held with Tab, like every browser FPS. Sits outside #hud
+           because it covers the screen and must survive the HUD's own state. -->
+      <div id="scoreboard" class="scoreboard hidden" role="region" aria-label="Skor tablosu">
+        <div class="sb-inner">
+          <div class="sb-head">
+            <span class="sb-team" id="sb-team-a">ALFA</span>
+            <span class="sb-score" id="sb-score">0 — 0</span>
+            <span class="sb-team" id="sb-team-b">BRAVO</span>
+          </div>
+          <div class="sb-cols">
+            <table class="sb-table" id="sb-table-a" aria-label="Alfa takımı">
+              <thead><tr><th>OYUNCU</th><th>Ö</th><th>ÖL</th></tr></thead>
+              <tbody></tbody>
+            </table>
+            <table class="sb-table" id="sb-table-b" aria-label="Bravo takımı">
+              <thead><tr><th>OYUNCU</th><th>Ö</th><th>ÖL</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+          <p class="sb-hint">Tab'ı basılı tut</p>
+        </div>
+      </div>
+
       <!-- Killcam. Letterbox bars and a caption, so it is unmistakable that
            this is a replay and not the live game. -->
       <div id="killcam-bar" class="killcam hidden" aria-live="polite">
