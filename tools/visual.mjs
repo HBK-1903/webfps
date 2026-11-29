@@ -301,13 +301,13 @@ async function main() {
   }
 
   // ── 7. crouch transition (real key events, so the game's own input path runs)
-  await page.keyboard.down('ControlLeft');
+  await page.keyboard.down('KeyC');
   const crouch = [];
   for (let i = 0; i < 10; i++) {
     await page.waitForTimeout(140);
     crouch.push(await page.evaluate(() => +(globalThis.__SIFIR_NOKTA__?.game?.player?.crouch ?? -1).toFixed(3)));
   }
-  await page.keyboard.up('ControlLeft');
+  await page.keyboard.up('KeyC');
   const crouched = crouch.some((v) => v > 0.9);
   step('Çömelme çalışıyor', crouched, `eğri ${crouch[0]} → ${crouch[crouch.length - 1]}`);
   measurements.crouchCurve = crouch;

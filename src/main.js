@@ -672,6 +672,22 @@ function resetRigsForNewMatch() {
 
 const keys = new Set();
 
+// Every key the game owns while a match is running. Held keys get their browser
+// default swallowed so a game binding never doubles as a page shortcut.
+//
+// Ctrl was crouch until it turned out the browser reserves a few of its combos
+// outright: Ctrl+W closes the tab and no page script can call preventDefault()
+// on it, so crouch-walking forward quit the match. Crouch moved to C (what
+// Krunker and Deadshot use); Space is here because it would otherwise scroll.
+// Modifier combos that stay out of our reach are handled by fullscreen +
+// the Keyboard Lock API, and by the beforeunload guard below.
+const GAME_KEYS = new Set([
+  'KeyW', 'KeyA', 'KeyS', 'KeyD',
+  'KeyC', 'Space',
+  'ShiftLeft', 'ShiftRight',
+  'ControlLeft', 'ControlRight',
+]);
+
 /** True while the player is dead and the round is still running. */
 function isPlayerDead() {
   return Boolean(app.game && !app.game.player.alive);
@@ -714,7 +730,7 @@ function bindInput(canvas) {
       forward,
       right,
       sprint: keys.has('ShiftLeft') || keys.has('ShiftRight'),
-      crouch: keys.has('ControlLeft') || keys.has('ControlRight'),
+      crouch: keys.has('KeyC'),
     });
   };
 
@@ -738,10 +754,13 @@ function bindInput(canvas) {
       return;
     }
     if (app.state !== 'playing' || !app.game) return;
-    if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ShiftLeft', 'ShiftRight', 'ControlLeft', 'ControlRight'].includes(e.code)) {
+    if (GAME_KEYS.has(e.code)) {
       keys.add(e.code);
       updateMoveInput();
-      if (e.code === 'ControlLeft' || e.code === 'ControlRight') e.preventDefault();
+      // Swallow the browser default for every key the game owns. Ctrl is still
+      // in this set: it is no longer crouch, but a player who rests a hand on
+      // it must not send Ctrl+S (save page) or Ctrl+F (find) to the browser.
+      e.preventDefault();
       return;
     }
     if (e.repeat) return;
@@ -788,6 +807,10 @@ function bindInput(canvas) {
   window.addEventListener('keyup', (e) => {
     keys.delete(e.code);
     updateMoveInput();
+    // Symmetric with keydown: releasing a key the game owns must not fall
+    // through to the page either (Ctrl on its own opens nothing, but a
+    // half-released combo can still trigger a browser action).
+    if (GAME_KEYS.has(e.code)) e.preventDefault();
   });
 
   window.addEventListener('blur', () => {
@@ -799,6 +822,23 @@ function bindInput(canvas) {
 
   document.addEventListener('visibilitychange', () => {
     if (document.hidden && app.state === 'playing') pauseGame();
+  });
+
+  // Last line of defence against the shortcuts no page may intercept. A handful
+  // of browser combos (Ctrl+W, Ctrl+T, Ctrl+N, Cmd+W ...) ignore preventDefault
+  // entirely; when the tab is the last one, Ctrl+W closes the window. We cannot
+  // block that, so we at least stop it from happening silently mid-match: the
+  // browser shows its "Leave site?" prompt and the player keeps their round.
+  // Fullscreen + Keyboard Lock (see the fullscreen toggle) is the real fix and
+  // makes this prompt unnecessary while it is active.
+  window.addEventListener('beforeunload', (e) => {
+    // `goToMenu` disposes the game first, so returning to the menu never
+    // trips this — only an unload that would actually cost a round does.
+    if (app.state !== 'playing' || !app.game || app.game.paused) return;
+    e.preventDefault();
+    // Older browsers need a truthy returnValue to show the prompt at all.
+    e.returnValue = '';
+    return '';
   });
 
   canvas.addEventListener('mousedown', (e) => {
