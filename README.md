@@ -590,10 +590,10 @@ oyunun kural setini değiştirmez (hasar formülü, LOS ve zorluk mantığı ayn
 | Komut | Ne yapar |
 |---|---|
 | `npm run dev` | Statik dev sunucusu (host/origin allowlist yok, önizleme uyumlu) |
-| `npm test` | 305 headless test |
+| `npm test` | 343 headless test |
 | `npm run lint` | ESLint (hata odaklı) |
 | `npm run a11y` | Erişilebilirlik denetimi (axe-core, WCAG 2.1 A/AA) — şu an **6 ekran / 0 ihlal** |
-| `npm run visual` | Gerçek Chromium'da oyunu açar: 37 adım + nişangah/girdi/pozlama/harita/kariyer/çarpma/ölüm/killcam ölçümü (§10b) |
+| `npm run visual` | Gerçek Chromium'da oyunu açar: 39 adım + nişangah/girdi/pozlama/harita/kariyer/çarpma/ölüm/killcam ölçümü (§10b) |
 | `npm run visual:setup` | Görsel test tarayıcısını kurar (`.playwright/`, ~200 MB, tek seferlik) |
 | `npm run audio` | Her sesi çevrimdışı render edip ölçer: tepe/RMS/uzunluk/merkez frekans (§10c) |
 | `npm run audio:live` | Oyunu açar, gerçek bir tur oynar ve mikserin ne çaldığını raporlar (§10c) |
@@ -944,9 +944,46 @@ geliyor; bu bir hile değil, CS2'deki davranışın aynısı.
 
 ---
 
+## 11b. Mobil / dokunmatik: neden yapılmadı (araştırıldı, ölçüldü)
+
+Soru "mobilde oynanır mı" değil, "mobilde *iyi* oynanır mı" — ve cevap web FPS'lerinin
+kendi tasarımında saklı.
+
+**Krunker, Deadshot ve Breakpoint mobilde ne yapıyor:** sol yarıda görünmez sanal joystick (hareket),
+sağ yarıda sürükleme alanı (nişan), sağ altta büyük ateş düğmesi + zıpla + ADS. Breakpoint buna
+**dokunmatik nişan yardımı** (hedefe yakınken sürüklemeyi yavaşlatma) ve **jiroskop** ekliyor;
+Krunker `navigator.vibrate` ile dokunsal geri bildirim veriyor.
+
+**Bizim durumumuz (gerçek Chromium, 844×390 yatay, `hasTouch`):**
+
+| Ölçüm | Sonuç |
+|---|---|
+| Uygulama açılıyor mu | ✓ |
+| Dokunmayla menü ilerliyor mu | ✓ (oyun `pointerdown` kullanıyor) |
+| Ekran yatay mı | ✓ |
+| Sanal joystick / dokunmatik kontrol katmanı | **yok** |
+| Nişan alma | **yok** — oyun `pointerlock` + `mousemove` bekliyor, dokunmatikte ikisi de yok |
+
+**Karar: yapılmadı.** Üç gerekçe:
+
+1. **Yarım yamalak olur.** Joystick + ateş düğmesi eklemek kolay kısım. Zor kısım nişan: bu oyun
+   60 fps'te fare ile oynanacak şekilde dengelenmiş (bot TTL, geri tepme, yayılma). Dokunmatikte
+   nişan yardımı olmadan botlar oyuncuyu her seferinde yener; nişan yardımı eklemek ise zorluk
+   dengesini baştan kurmak demek — yani ayrı bir denge projesi.
+2. **Test edilemez.** Bu sandbox'ta GPU yok, ~2 fps. Dokunmatik kontrollerin *hissini* ölçemem;
+   ekran görüntüsü "joystick çizilmiş" der, "oynanabiliyor" demez. Ölçemediğim bir şeyi "bitti"
+   diye teslim etmek istemiyorum.
+3. **Kapsam zaten masaüstü.** Şartname web tabanlı, klavye+fare bir FPS; `pointerlock` bunun
+   merkezinde. Mobil, bu mimarinin üstüne sonradan eklenen bir katman değil, ayrı bir giriş sistemi.
+
+**Açık kalması için gereken:** `src/core/player.js` zaten `setInput()` üzerinden soyut; bir
+dokunmatik katman yalnızca `{forward, right, sprint, crouch, fire, ads}` üretmek zorunda, çekirdeğe
+dokunmadan. Yani karar mimariyi kilitlemiyor — sadece bu sürümün işi değil.
+
 ## 12. Kapsam dışı bırakılanlar (bilinçli)
 
 Şartname MVP dışını istemedi; aşağıdakiler **eklenmedi**: bomba kurma/çözme, satın alma/ekonomi,
-çok oyunculu/online, hesap sistemi, ilerleme/kariyer kaydı, el bombası, revive, gamepad desteği,
-spectator kamerası, skin/kozmetik, leaderboard. Mimari bunlara açık bırakıldı (`MatchManager` yeni
+çok oyunculu/online, hesap sistemi, el bombası, revive, gamepad desteği, skin/kozmetik, leaderboard.
+(Mobil/dokunmatik için ayrı ve gerekçeli bir karar var: §11b. Seyirci kamerası ve kariyer kaydı
+sonradan eklendi, artık bu listede değil.) Mimari bunlara açık bırakıldı (`MatchManager` yeni
 raund kuralları, `BotBrain` yeni durumlar, `WeaponData/config.js` yeni silahlar için ayrılmıştır).

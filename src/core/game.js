@@ -593,6 +593,11 @@ function onPlayerDeath(game) {
     }),
     // The killcam only replays when there is actually something to replay.
     killerId: d ? d.attackerId : null,
+    // Round damage, not match damage: a death screen answers "what did this life
+    // cost us", and a number that grew across the whole match says nothing
+    // about the round you just lost. `game.stats` already resets every round.
+    roundDamage: Math.round(game.stats.damageDealt),
+    roundShots: game.stats.shots,
     // Seconds since the player died; advanced by the caller so the UI can time
     // the report -> spectate transition without its own clock.
     age: 0,

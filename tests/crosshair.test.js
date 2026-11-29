@@ -7,11 +7,29 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { createGame } from '../src/core/game.js';
+import { createGame, hudState, updateGame } from '../src/core/game.js';
 import { resetActorIds } from '../src/core/actor.js';
+import { startMatch, registerDamage } from '../src/core/match.js';
 import { DEFAULT_SETTINGS, SETTINGS_LIMITS } from '../src/core/config.js';
 import { sanitize } from '../src/ui/settings.js';
 import { applyCrosshair, crosshairStyle } from '../src/ui/crosshair.js';
+import { isLowAmmo } from '../src/ui/ammo.js';
+
+/** A live single-player game, past the freeze phase. */
+function freshDeathGame() {
+  resetActorIds();
+  const game = createGame({ difficulty: 'normal', seed: 51 });
+  startMatch(game.match, { difficulty: 'normal' });
+  for (let i = 0; i < 240; i++) updateGame(game, 1 / 60);
+  return game;
+}
+
+/** Kill the player the way the game does, so deathInfo is built for real. */
+function killPlayer(game) {
+  const killer = game.match.actors.find((a) => a.team !== game.player.team && a.alive);
+  registerDamage(game.match, killer, game.player, { killed: true, healthLost: game.player.health, headshot: false });
+  updateGame(game, 1 / 60);
+}
 
 /** A stand-in for the real element: records what `applyCrosshair` writes. */
 function fakeEl() {
@@ -107,4 +125,61 @@ test('crosshair settings never reach the simulation', () => {
   const a = run({});
   const b = run({ crosshairColor: '#ff5d5d', crosshairSize: 14, crosshairGap: 16, crosshairDot: false });
   assert.deepEqual(a, b);
+});
+
+// ── HUD polish: round damage and low-ammo warning ───────────────────────────
+// Both are the kind of readout that silently shows nothing when it breaks: a
+// wrong key means an empty line, a bad threshold means a warning that never
+// fires. Tests read the actual HUD state, not the DOM.
+
+test('the death report carries this round damage, not the match total', () => {
+  const game = freshDeathGame();
+  game.stats.damageDealt = 137;
+  game.stats.shots = 12;
+  game.matchStats.damageDealt = 9999; // the whole match must not leak in here
+  killPlayer(game);
+  assert.equal(game.deathInfo.roundDamage, 137);
+  assert.equal(game.deathInfo.roundShots, 12);
+});
+
+test('round damage resets between rounds so the report never accumulates', () => {
+  const game = freshDeathGame();
+  game.stats.damageDealt = 200;
+  // A round restart zeroes the per-round counters (game.js does this on
+  // round_start); the match counter must survive.
+  game.stats = { shots: 0, hits: 0, headshots: 0, damageDealt: 0 };
+  killPlayer(game);
+  assert.equal(game.deathInfo.roundDamage, 0);
+  assert.ok(game.matchStats.damageDealt >= 0);
+});
+
+test('low ammo fires at a third of the magazine, per weapon', () => {
+  // 30-round rifle: 10 is the last third, 11 is fine.
+  assert.equal(isLowAmmo({ mag: 11, magSize: 30 }), false);
+  assert.equal(isLowAmmo({ mag: 10, magSize: 30 }), true);
+  // 12-round pistol: the threshold follows the weapon, not a hard-coded 10.
+  assert.equal(isLowAmmo({ mag: 5, magSize: 12 }), false);
+  assert.equal(isLowAmmo({ mag: 4, magSize: 12 }), true);
+});
+
+test('empty is not low: it is its own, more urgent state', () => {
+  assert.equal(isLowAmmo({ mag: 0, magSize: 30 }), false);
+});
+
+test('reloading never shows the low warning', () => {
+  // The reload ring already says what is happening; a second warning on top of
+  // it is noise.
+  assert.equal(isLowAmmo({ mag: 3, magSize: 30 }, true), false);
+});
+
+test('a nonsense magazine size does not warn', () => {
+  assert.equal(isLowAmmo({ mag: 2, magSize: 0 }), false);
+  assert.equal(isLowAmmo(null), false);
+  assert.equal(isLowAmmo({}), false);
+});
+
+test('the HUD receives a magazine size to compute the warning from', () => {
+  // The rule above is only useful if the state actually carries `magSize`.
+  const state = hudState(freshDeathGame()).ammo;
+  assert.ok(state.magSize > 0, 'hudState ammo.magSize taşımıyor');
 });

@@ -3,6 +3,7 @@
 
 import { MATCH } from '../core/config.js';
 import { MAP_BOXES } from '../core/map.js';
+import { isLowAmmo } from './ammo.js';
 import {
   toUnit,
   bearing,
@@ -391,6 +392,11 @@ export function createHud() {
       setText(el.ammoMag, String(p.ammo.mag));
       setText(el.ammoReserve, String(p.ammo.reserve));
       toggleClass(el.ammoMag, 'empty', p.ammo.mag === 0);
+      // Low ammo is a warning, not an alarm: a third of the magazine left is the
+      // point where reloading stops being optional, and it reads as a colour
+      // change rather than a blinking banner that would fight the crosshair.
+      // Never while reloading -- the ring already says what is happening.
+      toggleClass(el.ammoMag, 'low', isLowAmmo(p.ammo, p.reloading));
       for (const slot of el.slots) {
         slot.classList.toggle('active', slot.dataset.slot === p.weaponId);
       }
@@ -443,12 +449,14 @@ export function createHud() {
           if (info.killer.distance) bits.push(`${Math.round(info.killer.distance)} m`);
           if (info.killer.killerHealth > 0) bits.push(`katilin canı ${info.killer.killerHealth}`);
           setText(el.deathDetail, bits.join(' · '));
-          setText(
-            el.deathSub,
-            info.teammatesAlive > 0
-              ? `Takımından ${info.teammatesAlive} kişi ayakta`
-              : 'Takımda kimse kalmadı',
-          );
+          // The death screen answers "what did this life cost us". Round damage
+          // says whether the death was the problem or whether the round was
+          // already lost; a running match total would not.
+          const damage = info.roundDamage > 0 ? `${info.roundDamage} hasar` : '';
+          const team = info.teammatesAlive > 0
+            ? `Takımından ${info.teammatesAlive} kişi ayakta`
+            : 'Takımda kimse kalmadı';
+          setText(el.deathSub, damage ? `${damage} · ${team}` : team);
         } else {
           setText(el.deathKiller, '—');
           toggleClass(el.deathHeadshot, 'hidden', true);

@@ -684,6 +684,11 @@ async function main() {
     if (!foe) return { error: 'düşman yok' };
     foe.x = g.player.x + 8;
     foe.z = g.player.z;
+    // Damage this round is what the death report must show, so it is pinned to a
+    // known value before the kill. The match total is set to a different number
+    // on purpose: showing that instead would look plausible and be wrong.
+    g.stats.damageDealt = 87;
+    g.matchStats.damageDealt = 4321;
     registerDamage(g.match, foe, g.player, {
       healthLost: g.player.health,
       headshot: true,
@@ -701,6 +706,8 @@ async function main() {
     return {
       killer: document.getElementById('death-killer')?.textContent || '',
       detail: document.getElementById('death-detail')?.textContent || '',
+      sub: document.getElementById('death-sub')?.textContent || '',
+      roundDamage: g.deathInfo ? g.deathInfo.roundDamage : null,
       headshot: !document.getElementById('death-headshot')?.classList.contains('hidden'),
       spectateMode: g.spectate.mode,
       spectateId: g.spectate.targetId,
@@ -717,6 +724,11 @@ async function main() {
       'Ölüm raporu silah ve mesafe gösteriyor',
       /·/.test(death.detail),
       death.detail || '(boş)',
+    );
+    step(
+      'Ölüm raporu raundluk hasarı gösteriyor',
+      /87 hasar/.test(death.sub) && !/4321/.test(death.sub),
+      death.sub || '(boş)',
     );
     step(
       'Kamera cesetten ayrılıyor',
@@ -1018,6 +1030,35 @@ async function main() {
       `bitti ${handedBack.done} (t=${handedBack.t}/${handedBack.end}), bar gizli ${handedBack.barHidden}, rapor ${handedBack.overlayShown}`,
     );
   }
+
+  // ── 15b. HUD polish: low-ammo warning ────────────────────────────────────
+  // A warning that never fires is invisible in a screenshot, so it is checked
+  // against the rendered DOM rather than the state it was derived from.
+  const lowAmmo = await page.evaluate(async () => {
+    const g = globalThis.__SIFIR_NOKTA__.game;
+    // Hold the magazine down: the simulation keeps refilling and firing while we
+    // look, so a single write is gone before the next frame renders.
+    const hold = window.setInterval(() => {
+      const w = g.player.loadout.slots[g.player.loadout.current];
+      w.mag = 5;
+      w.reloading = false;
+      w.reserve = 90;
+    }, 40);
+    await new Promise((r) => setTimeout(r, 1000));
+    window.clearInterval(hold);
+    const magEl = document.getElementById('ammo-mag');
+    return {
+      magSize: g.player.loadout.slots[g.player.loadout.current].def.magSize,
+      text: magEl.textContent,
+      warn: magEl.classList.contains('low'),
+      colour: window.getComputedStyle(magEl).color,
+    };
+  });
+  step(
+    'Düşük mermi uyarısı yanıyor',
+    lowAmmo.warn && lowAmmo.text === '5',
+    `mag ${lowAmmo.text}/${lowAmmo.magSize} · ${lowAmmo.colour}`,
+  );
 
   // ── 16. console ───────────────────────────────────────────────────────────
   step('Konsol hatası yok', errors.length === 0, errors.length ? errors.slice(0, 2).join(' | ') : 'temiz');

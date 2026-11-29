@@ -470,6 +470,9 @@ kbd {
 .ammo-sep { color: var(--text-dim); font-size: 16px; }
 .ammo-reserve { font-size: 16px; color: var(--text-dim); }
 .ammo-mag.empty { color: var(--danger); }
+/* Low but not empty: a dimmed warning colour, so it is legible without pulling
+   the eye away from the centre of the screen mid-fight. */
+.ammo-mag.low { color: #ffd166; }
 .slots { display: flex; gap: 8px; justify-content: flex-end; margin-top: 6px; }
 .slot {
   font-size: 10px;
