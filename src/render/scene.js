@@ -2,7 +2,7 @@
 // Nothing here changes game state; it only draws what the core reports.
 
 import * as THREE from 'three';
-import { MAP, MAP_BOXES } from '../core/map.js';
+import { getMap } from '../core/maps/index.js';
 import { MATCH } from '../core/config.js';
 
 export const QUALITY = {
@@ -34,7 +34,7 @@ const PALETTE = {
   tower: 0x465a64,
 };
 
-export function createScene(canvas, quality = 'medium') {
+export function createScene(canvas, quality = 'medium', map = getMap('facility')) {
   const q = QUALITY[quality] || QUALITY.medium;
   const renderer = new THREE.WebGLRenderer({
     canvas,
@@ -98,11 +98,33 @@ export function createScene(canvas, quality = 'medium') {
   // viewmodel/lights parented to it would never be rendered.
   scene.add(camera);
 
-  const world = buildWorld(scene, q);
+  const world = buildWorld(scene, q, map);
   const dynamic = new THREE.Group();
   scene.add(dynamic);
 
   return { renderer, scene, camera, sun, hemi, world, dynamic, quality, q };
+}
+
+/**
+ * Swap the playable world to another map without rebuilding the renderer.
+ *
+ * Rebuilding the whole renderer for a map change would throw away the WebGL
+ * context, the camera and every material, which is a visible hitch for no gain.
+ * The map is one `THREE.Group`, so it is removed and the new one built in its
+ * place; cameras, lights and the dynamic actor group are untouched.
+ *
+ * The old group's geometries are disposed explicitly. They are not shared with
+ * anything else (each box size gets its own BoxGeometry from a per-build cache),
+ * so leaving them would leak a few hundred kilobytes on every map change.
+ */
+export function setWorldMap(ctx, map) {
+  const old = ctx.world;
+  ctx.scene.remove(old.group);
+  for (const mesh of old.boxMeshes) mesh.geometry.dispose();
+  for (const mesh of old.boxMeshes) mesh.material.dispose();
+  const world = buildWorld(ctx.scene, ctx.q, map);
+  ctx.world = world;
+  return world;
 }
 
 export function applyQuality(ctx, quality) {
@@ -179,9 +201,9 @@ function makeSkyDome(far) {
   return dome;
 }
 
-function buildWorld(scene, q) {
+function buildWorld(scene, q, map) {
   const group = new THREE.Group();
-  const { x: sizeX, z: sizeZ } = MAP.size;
+  const { x: sizeX, z: sizeZ } = map.size;
 
   // Floor: dark deck with a subtle grid so movement reads clearly.
   const floorGeo = new THREE.PlaneGeometry(sizeX, sizeZ, 1, 1);
@@ -254,7 +276,7 @@ function buildWorld(scene, q) {
   // geometry per box because sizes differ; box count is small (~40).
   const boxMeshes = [];
   const geoCache = new Map();
-  for (const b of MAP_BOXES) {
+  for (const b of map.boxes) {
     const key = `${b.w}|${b.h}|${b.d}`;
     let geo = geoCache.get(key);
     if (!geo) {

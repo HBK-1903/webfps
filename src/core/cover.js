@@ -4,6 +4,10 @@
 // that does not exist — and the map stays a single source of truth.
 
 import { MAP_AABBS, MAP } from './map.js';
+import { getMap } from './maps/index.js';
+
+// Only a fallback for callers with no map in hand; real matches pass one.
+const DEFAULT_MAP = getMap('facility');
 import { raycastBoxes, circleOverlapsBox } from './collision.js';
 import { PLAYER } from './config.js';
 
@@ -53,8 +57,8 @@ function candidateSpots(b) {
 // in a cell the pathfinder considers blocked and the bot can never reach it.
 const NAV_CLEARANCE = 0.45;
 
-function insideAnyBox(x, z) {
-  for (const b of MAP_AABBS) {
+function insideAnyBox(x, z, boxes = MAP_AABBS) {
+  for (const b of boxes) {
     if (circleOverlapsBox(x, z, NAV_CLEARANCE, b)) return true;
   }
   return false;
@@ -86,7 +90,7 @@ function losFrom(from, to, boxes) {
  * actually hides a crouched body from at least one direction that a threat can
  * approach from. Computed once and shared (`getCoverPoints`), like the nav grid.
  */
-export function buildCoverPoints(boxes = MAP_AABBS) {
+export function buildCoverPoints(boxes = MAP_AABBS, bounds = MAP.bounds) {
   const points = [];
   const seen = new Set();
   for (const b of boxes) {
@@ -98,9 +102,9 @@ export function buildCoverPoints(boxes = MAP_AABBS) {
       const z = Math.round(s.z * 2) / 2;
       if (seen.has(`${x},${z}`)) continue;
       if (!Number.isFinite(x) || !Number.isFinite(z)) continue;
-      if (x < MAP.bounds.minX + 1 || x > MAP.bounds.maxX - 1) continue;
-      if (z < MAP.bounds.minZ + 1 || z > MAP.bounds.maxZ - 1) continue;
-      if (insideAnyBox(x, z)) continue;
+      if (x < bounds.minX + 1 || x > bounds.maxX - 1) continue;
+      if (z < bounds.minZ + 1 || z > bounds.maxZ - 1) continue;
+      if (insideAnyBox(x, z, boxes)) continue;
       // Threat probe: stand a few metres off, along the face normal.
       const len = Math.hypot(s.faceX, s.faceZ) || 1;
       const fx = s.faceX / len;
@@ -124,7 +128,8 @@ export function buildCoverPoints(boxes = MAP_AABBS) {
 }
 
 const cache = new WeakMap();
-let rawCache = null;
+/** @type {Map<string, Array>} cover points per map id, computed once */
+const rawCache = new Map();
 
 /**
  * Shared cover point list, made reachable for the A* grid.
@@ -135,11 +140,20 @@ let rawCache = null;
  * favours one team, so instead the point slides outwards along its own face
  * normal in small steps — a mirror-symmetric operation.
  */
-export function getCoverPoints(grid = null) {
-  if (!rawCache) rawCache = buildCoverPoints();
-  if (!grid) return rawCache;
+export function getCoverPoints(grid = null, map = DEFAULT_MAP) {
+  // Keyed by map: one slot would hand the arena's cover set to a facility match
+  // after a map change, and bots would hide behind boxes that are not there.
+  const key = map.id;
+  if (!rawCache.has(key)) rawCache.set(key, buildCoverPoints(map.aabbs, map.bounds));
+  const raw = rawCache.get(key);
+  if (!grid) return raw;
   const hit = cache.get(grid);
   if (hit) return hit;
+  // The snapping loop below must test the *chosen map's* boxes, not the default
+  // one. Reading the module constant here was the exact class of bug this whole
+  // refactor exists to remove: it works on the facility and silently makes arena
+  // bots pick cover that is inside a facility crate.
+  const snapBoxes = map.aabbs;
 
   // Snap one point onto a standable grid cell, or null when there is none.
   const snapOne = (p) => {
@@ -150,9 +164,9 @@ export function getCoverPoints(grid = null) {
       const cell = grid.cellOf(cx, cz);
       if (!grid.isWalkable(cell.c, cell.r)) continue;
       const center = grid.cellCenter(cell.c, cell.r);
-      if (insideAnyBox(center.x, center.z)) continue;
+      if (insideAnyBox(center.x, center.z, snapBoxes)) continue;
       // Stepping outwards must not expose us to the threat we hide from.
-      if (!hiddenFrom(center.x, center.z, { x: p.x + p.faceX * 5, y: 1.55, z: p.z + p.faceZ * 5 })) continue;
+      if (!hiddenFrom(center.x, center.z, { x: p.x + p.faceX * 5, y: 1.55, z: p.z + p.faceZ * 5 }, snapBoxes)) continue;
       return { ...p, x: center.x, z: center.z };
     }
     return null;
@@ -164,9 +178,9 @@ export function getCoverPoints(grid = null) {
   // its mirrored twin and both are kept, or neither is. Symmetry by construction.
   const out = [];
   const seen = new Set();
-  for (const p of rawCache) {
+  for (const p of raw) {
     if (p.x > 0 || (p.x === 0 && p.z < 0)) continue; // visit each pair once
-    const twin = rawCache.find((q) => Math.abs(q.x + p.x) < 1e-9 && Math.abs(q.z + p.z) < 1e-9);
+    const twin = raw.find((q) => Math.abs(q.x + p.x) < 1e-9 && Math.abs(q.z + p.z) < 1e-9);
     const a = snapOne(p);
     const b = twin ? snapOne(twin) : null;
     if (!a || !b) continue; // one half unreachable -> drop the pair
@@ -174,9 +188,9 @@ export function getCoverPoints(grid = null) {
     // pair landed in cells that are not reflections (axis-adjacent rounding).
     if (Math.abs(a.x + b.x) > 1e-9 || Math.abs(a.z + b.z) > 1e-9) continue;
     for (const pt of [a, b]) {
-      const key = `${pt.x.toFixed(2)},${pt.z.toFixed(2)}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
+      const ptKey = `${pt.x.toFixed(2)},${pt.z.toFixed(2)}`;
+      if (seen.has(ptKey)) continue;
+      seen.add(ptKey);
       out.push(pt);
     }
   }

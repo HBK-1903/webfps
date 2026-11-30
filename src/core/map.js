@@ -5,6 +5,7 @@
 // collision and raycasts deterministic and cheap (no mesh physics at all).
 
 export const MAP = {
+  id: 'facility',
   name: 'EĞİTİM TESİSİ "SIFIR"',
   // Playable floor
   bounds: { minX: -31, maxX: 31, minZ: -21, maxZ: 21 },
@@ -80,7 +81,7 @@ const LANDMARKS = [
 /** All boxes (visual + collision + occlusion share this one list). */
 export const MAP_BOXES = [...PERIMETER, ...LANDMARKS, ...expandQuarter(QUARTER)];
 
-function boxToAABB(b) {
+export function boxToAABB(b) {
   return {
     minX: b.x - b.w / 2,
     maxX: b.x + b.w / 2,

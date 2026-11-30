@@ -3,6 +3,7 @@
 // src/core and is driven exclusively through updateGame().
 
 import { GAME_TITLE, GAME_VERSION, WEAPONS, DIFFICULTY } from './core/config.js';
+import { MAPS, getMap } from './core/maps/index.js';
 import {
   loadCareer,
   recordMatch,
@@ -29,7 +30,7 @@ import {
   spectateCamera,
 } from './core/game.js';
 import { eyePoint } from './core/actor.js';
-import { createScene, resizeScene, applyQuality } from './render/scene.js';
+import { createScene, resizeScene, applyQuality, setWorldMap } from './render/scene.js';
 import { createRig, updateRig, disposeRig } from './render/actorRigs.js';
 import {
   createViewModel,
@@ -104,7 +105,9 @@ const app = {
 // ---------------------------------------------------------------- boot ---
 function boot() {
   const canvas = $('view');
-  app.scene = createScene(canvas, app.settings.quality);
+  // Built with the saved map already: the menu's own preview would otherwise
+  // show the default map behind a picker that says otherwise.
+  app.scene = createScene(canvas, app.settings.quality, getMap(app.settings.map));
   app.viewmodel = createViewModel(app.scene.camera);
   app.fx = createFx(app.scene.camera);
   app.scene.scene.add(app.fx.group);
@@ -113,6 +116,7 @@ function boot() {
   syncSettingsUI(app.settings);
   $('build-tag').textContent = `${GAME_TITLE} v${GAME_VERSION}`;
 
+  buildMapCards();
   bindUI();
   bindInput(canvas);
   setupFullscreenWatch();
@@ -162,13 +166,63 @@ function hideAllScreens() {
   for (const node of Object.values(screens)) node.classList.add('hidden');
 }
 
+/**
+ * Fill the map picker from the registry.
+ *
+ * The cards are built in JS rather than written into index.html so a third map
+ * is one entry in maps/index.js and nothing else. `role="radio"` on each button
+ * is what makes the group announce as a single choice to a screen reader
+ * instead of as two unrelated buttons.
+ */
+function buildMapCards() {
+  const grid = $('map-grid');
+  if (!grid) return;
+  grid.innerHTML = '';
+  for (const map of MAPS) {
+    const card = document.createElement('button');
+    card.className = 'map-card';
+    card.type = 'button';
+    card.dataset.map = map.id;
+    card.setAttribute('role', 'radio');
+    card.setAttribute('aria-checked', map.id === app.settings.map ? 'true' : 'false');
+    if (map.id === app.settings.map) card.classList.add('selected');
+    const name = document.createElement('span');
+    name.className = 'map-name';
+    name.textContent = map.name;
+    const blurb = document.createElement('span');
+    blurb.className = 'map-desc';
+    blurb.textContent = map.blurb;
+    card.append(name, blurb);
+    card.addEventListener('click', () => selectMap(map.id));
+    grid.append(card);
+  }
+}
+
+function selectMap(id) {
+  app.settings.map = getMap(id).id;
+  saveSettings(app.settings);
+  for (const card of document.querySelectorAll('.map-card')) {
+    const on = card.dataset.map === app.settings.map;
+    card.classList.toggle('selected', on);
+    card.setAttribute('aria-checked', on ? 'true' : 'false');
+  }
+}
+
 function startMatchFlow(difficulty) {
   app.audio.resume();
   app.settings.difficulty = difficulty;
   saveSettings(app.settings);
 
   disposeGame();
-  app.game = createGame({ difficulty, seed: (Math.random() * 1e9) | 0 });
+  app.game = createGame({
+    difficulty,
+    map: app.settings.map,
+    seed: (Math.random() * 1e9) | 0,
+  });
+  // The world is rebuilt rather than patched: swapping the mesh group keeps the
+  // renderer, camera and every material, so a map change is not a visible hitch.
+  setWorldMap(app.scene, app.game.map);
+  app.hud.setMap(app.game.map);
   // Settings are applied once at boot, before any game exists, so `applySettings`
   // skips every game-scoped option (`if (app.game)`). Without this line a saved
   // "screen shake off" was silently ignored and came back on at the first match.
@@ -192,7 +246,7 @@ function startMatchFlow(difficulty) {
   app.hud.resetTeamLists();
   // Paint the HUD immediately with the fresh round state (no 1-frame stale HUD).
   app.hud.update(hudState(app.game), 0);
-  showToast(`Zorluk: ${DIFFICULTY[difficulty].label} · İlk 3 raundu alan kazanır`, 2600);
+  showToast(`${app.game.map.name} · Zorluk: ${DIFFICULTY[difficulty].label} · İlk 3 raundu alan kazanır`, 2600);
   lockPointer();
 }
 

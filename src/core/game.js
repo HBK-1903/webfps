@@ -3,7 +3,7 @@
 // pure consumer of this state, which is what makes the whole game testable.
 
 import { PLAYER, MATCH, DIFFICULTY } from './config.js';
-import { MAP_AABBS, MAP } from './map.js';
+import { getMap, DEFAULT_MAP_ID } from './maps/index.js';
 import { NavGrid } from './navgrid.js';
 import { raycastBoxes } from './collision.js';
 import { createMatch, startMatch, updateMatch, matchSnapshot, drainEvents, aliveCount, playerActor, registerDamage, PHASE } from './match.js';
@@ -61,17 +61,31 @@ export function mulberry32(seed) {
 }
 
 // The navigation grid is immutable map data (a few ms to build), so every game
-// instance shares one — important when a player rematches repeatedly.
-let sharedGrid = null;
-export function getNavGrid() {
-  if (!sharedGrid) sharedGrid = new NavGrid(MAP_AABBS);
-  return sharedGrid;
+// instance shares one — important when a player rematches repeatedly. Keyed by
+// map now that there is more than one: a single slot would hand the arena's
+// grid to a facility match after a map change, and the only symptom would be
+// bots walking into walls that are not there.
+const gridCache = new Map();
+export function getNavGrid(mapOrId = DEFAULT_MAP_ID) {
+  const map = typeof mapOrId === 'string' ? getMap(mapOrId) : mapOrId;
+  let grid = gridCache.get(map.id);
+  if (!grid) {
+    grid = new NavGrid(map.aabbs, { bounds: map.bounds });
+    gridCache.set(map.id, grid);
+  }
+  return grid;
 }
 
-export function createGame({ difficulty = 'normal', seed = 12345, grid = null } = {}) {
+export function createGame({
+  difficulty = 'normal',
+  seed = 12345,
+  grid = null,
+  map: mapId = DEFAULT_MAP_ID,
+} = {}) {
   const rng = mulberry32(seed);
-  const match = createMatch({ difficulty });
-  const navGrid = grid || getNavGrid();
+  const map = getMap(mapId);
+  const match = createMatch({ difficulty, map: map.id });
+  const navGrid = grid || getNavGrid(map);
   const coordinator = createCoordinator();
   const player = playerActor(match);
   const pc = createPlayerController(player);
@@ -85,6 +99,10 @@ export function createGame({ difficulty = 'normal', seed = 12345, grid = null } 
 
   const game = {
     match,
+    // The chosen map, by reference rather than by id: every consumer below reads
+    // geometry or routes many times per frame, and a lookup each time would be
+    // both slower and one more place for a stale id to hide.
+    map,
     grid: navGrid,
     coordinator,
     player,
@@ -150,15 +168,17 @@ const SPARKS_MAX = 160;
 // Where the spectator camera is allowed to go. Derived from the map rather than
 // hard-coded, and given headroom above the walls so a free camera can look down
 // over the lanes without leaving the level.
-const SPECTATE_BOUNDS = {
-  minX: MAP.bounds.minX,
-  maxX: MAP.bounds.maxX,
-  minY: 0.4,
-  maxY: 14,
-  minZ: MAP.bounds.minZ,
-  maxZ: MAP.bounds.maxZ,
-  margin: 0.5,
-};
+function spectateBoundsFor(map) {
+  return {
+    minX: map.bounds.minX,
+    maxX: map.bounds.maxX,
+    minY: 0.4,
+    maxY: 14,
+    minZ: map.bounds.minZ,
+    maxZ: map.bounds.maxZ,
+    margin: 0.5,
+  };
+}
 
 function createFxState() {
   return {
@@ -315,7 +335,7 @@ export function updateGame(game, dtRaw) {
     // While dead the controller is not stepped: it would keep applying
     // movement to a corpse. The spectator camera takes over instead, and the
     // renderer reads `spectateCamera()`.
-    updatePlayer(game.pc, game.input, { boxes: MAP_AABBS, dt, advanceTime: true });
+    updatePlayer(game.pc, game.input, { boxes: game.map.aabbs, dt, advanceTime: true });
     game.pc.ads = game.input.ads && game.player.alive;
     if (!game.player.alive) updateSpectate(game, dt);
     // Recoil: transfer weapon recoil into the visual camera kick.
@@ -361,7 +381,7 @@ export function updateGame(game, dtRaw) {
     }
 
     if (game.input.fire && game.player.alive) {
-      const shots = playerTryFire(game.pc, { actors: match.actors, boxes: MAP_AABBS, rng: game.rng });
+      const shots = playerTryFire(game.pc, { actors: match.actors, boxes: game.map.aabbs, rng: game.rng });
       for (const s of shots) {
         game.stats.shots += 1;
       game.matchStats.shots += 1;
@@ -421,7 +441,7 @@ export function updateGame(game, dtRaw) {
       if (!mate.brain || !mate.alive || mate.team !== game.player.team) continue;
       for (const foe of match.actors) {
         if (!foe.alive || foe.team === mate.team) continue;
-        if (canSee(mate, foe, MAP_AABBS)) reportContact(game, foe);
+        if (canSee(mate, foe, game.map.aabbs)) reportContact(game, foe);
       }
     }
 
@@ -437,7 +457,7 @@ export function updateGame(game, dtRaw) {
       bot.wasReloading = botReloadingNow;
       updateBot(match, bot, dt, {
         grid: game.grid,
-        boxes: MAP_AABBS,
+        boxes: game.map.aabbs,
         coordinator: game.coordinator,
         onShot: ({ shooter, shot, result, origin }) => {
           addTracer(fx, origin, result.cast.point, result.cast.type);
@@ -765,13 +785,13 @@ function updateSpectate(game, dt) {
     const eye = spectateEye(target);
     // Keep the camera out of walls: if the pulled-back position is behind
     // geometry, walk it toward the target until the view is clear.
-    let cam = clampCamera(eye.x, eye.y, eye.z, SPECTATE_BOUNDS);
-    if (cameraOccluded(cam, { x: target.x, y: eye.y, z: target.z }, (ox, oy, oz, dx, dy, dz, max) => raycastBoxes(ox, oy, oz, dx, dy, dz, MAP_AABBS, max))) {
+    let cam = clampCamera(eye.x, eye.y, eye.z, spectateBoundsFor(game.map));
+    if (cameraOccluded(cam, { x: target.x, y: eye.y, z: target.z }, (ox, oy, oz, dx, dy, dz, max) => raycastBoxes(ox, oy, oz, dx, dy, dz, game.map.aabbs, max))) {
       // Two fallbacks, cheapest first: half the distance, then the actor's own
       // head. A camera that never clips is worth more than a perfect angle.
       const half = spectateEye(target, { back: 1.2, up: 0.25 });
-      const halfCam = clampCamera(half.x, half.y, half.z, SPECTATE_BOUNDS);
-      const blocked = cameraOccluded(halfCam, { x: target.x, y: half.y, z: target.z }, (ox, oy, oz, dx, dy, dz, max) => raycastBoxes(ox, oy, oz, dx, dy, dz, MAP_AABBS, max));
+      const halfCam = clampCamera(half.x, half.y, half.z, spectateBoundsFor(game.map));
+      const blocked = cameraOccluded(halfCam, { x: target.x, y: half.y, z: target.z }, (ox, oy, oz, dx, dy, dz, max) => raycastBoxes(ox, oy, oz, dx, dy, dz, game.map.aabbs, max));
       cam = blocked ? { x: target.x, y: eyePoint(target).y, z: target.z } : halfCam;
     }
 
@@ -803,7 +823,7 @@ function updateSpectate(game, dt) {
   // earlier tick already flipped the mode.
   if (sp.mode === 'free' && !(game.killcamPlayback && !game.killcamPlayback.done)) {
     const step = freeCameraStep(sp.cam, game.input, dt);
-    const clamped = clampCamera(step.x, step.y, step.z, SPECTATE_BOUNDS);
+    const clamped = clampCamera(step.x, step.y, step.z, spectateBoundsFor(game.map));
     sp.cam = { ...sp.cam, x: clamped.x, y: clamped.y, z: clamped.z };
     // Look is applied by the normal mouse path into sp.yaw / sp.pitch.
     sp.cam.yaw = sp.yaw;

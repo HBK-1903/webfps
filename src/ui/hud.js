@@ -2,7 +2,7 @@
 // DOM is untouched on frames where nothing moved.
 
 import { MATCH } from '../core/config.js';
-import { MAP_BOXES } from '../core/map.js';
+import { getMap } from '../core/maps/index.js';
 import { isLowAmmo } from './ammo.js';
 import {
   toUnit,
@@ -108,14 +108,34 @@ export function createHud() {
   const mapCtx = el.minimap ? el.minimap.getContext('2d') : null;
   const CANVAS_W = el.minimap ? el.minimap.width : 0;
   const CANVAS_H = el.minimap ? el.minimap.height : 0;
-  const mapBoxes = MAP_BOXES.map((b) => {
-    // Footprint only: a top-down map of a single-storey arena does not need
-    // height, and drawing every tall box at its full height would turn the
-    // map into a solid block.
-    const a = toUnit(b.x - b.w / 2, b.z - b.d / 2);
-    const c = toUnit(b.x + b.w / 2, b.z + b.d / 2);
-    return { x: a.u * CANVAS_W, y: a.v * CANVAS_H, w: (c.u - a.u) * CANVAS_W, h: (c.v - a.v) * CANVAS_H, kind: b.kind };
-  });
+  // Projected per map and cached, because the projection only depends on which
+  // map is being played. Rebuilt by `setMap` when that changes -- normalising
+  // arena geometry against facility extents would put every wall in the wrong
+  // place while still looking like a plausible map.
+  let currentMap = getMap('facility');
+  let mapBoxes = [];
+  let mapPadA = null;
+  let mapPadB = null;
+
+  function projectMap(map) {
+    currentMap = map;
+    const bounds = map.bounds;
+    mapBoxes = map.boxes.map((b) => {
+      // Footprint only: a top-down map of a single-storey arena does not need
+      // height, and drawing every tall box at its full height would turn the
+      // map into a solid block.
+      const a = toUnit(b.x - b.w / 2, b.z - b.d / 2, bounds);
+      const c = toUnit(b.x + b.w / 2, b.z + b.d / 2, bounds);
+      return { x: a.u * CANVAS_W, y: a.v * CANVAS_H, w: (c.u - a.u) * CANVAS_W, h: (c.v - a.v) * CANVAS_H, kind: b.kind };
+    });
+    // Spawn pads are derived from the spawn row rather than hard-coded, so a
+    // second map gets correct pads without anyone remembering to add them.
+    const padA = map.spawns.A[0];
+    const padB = map.spawns.B[0];
+    mapPadA = { u: toUnit(padA.x - 2.5, 0, bounds).u, kind: 'A' };
+    mapPadB = { u: toUnit(padB.x + 2.5, 0, bounds).u, kind: 'B' };
+  }
+  projectMap(currentMap);
   let lastCompassDeg = -1;
   let lastCompassText = '';
 
@@ -132,14 +152,23 @@ export function createHud() {
     // mid, cool south. Same colours as render/scene.js LANE_STRIPS so the map
     // and the floor agree; a map that disagrees with the world is worse than
     // no map.
+    // Lane bands come from the routes, not from hard-coded z values: the arena's
+    // lanes are not at the same heights as the facility's, and a map that
+    // disagrees with the world is worse than no map.
+    const bounds = currentMap.bounds;
+    const laneRoutes = currentMap.routes.A;
     const lanes = [
-      { z: -13.5, color: 'rgba(138, 106, 66, 0.30)' },
-      { z: 0, color: 'rgba(111, 122, 82, 0.26)' },
-      { z: 13.5, color: 'rgba(63, 106, 125, 0.30)' },
+      { route: laneRoutes.north, color: 'rgba(138, 106, 66, 0.30)' },
+      { route: laneRoutes.mid, color: 'rgba(111, 122, 82, 0.26)' },
+      { route: laneRoutes.south, color: 'rgba(63, 106, 125, 0.30)' },
     ];
     for (const lane of lanes) {
-      const top = toUnit(0, lane.z - 2.1).v * CANVAS_H;
-      const bot = toUnit(0, lane.z + 2.1).v * CANVAS_H;
+      if (!lane.route || !lane.route.length) continue;
+      // A band spanning the route's z range, not one point: the mid route weaves.
+      const zs = lane.route.map((pt) => pt.z);
+      const half = 2.1;
+      const top = toUnit(0, Math.min(...zs) - half, bounds).v * CANVAS_H;
+      const bot = toUnit(0, Math.max(...zs) + half, bounds).v * CANVAS_H;
       ctx.fillStyle = lane.color;
       ctx.fillRect(0, top, CANVAS_W, bot - top);
     }
@@ -153,14 +182,8 @@ export function createHud() {
     }
 
     // Spawn pads, so which end is whose is obvious.
-    const padA = toUnit(-26, -10);
-    const padA2 = toUnit(-26 + 5.5, 10);
     ctx.fillStyle = 'rgba(74, 163, 224, 0.16)';
-    ctx.fillRect(padA.u * CANVAS_W, 0, (padA2.u - padA.u) * CANVAS_W, CANVAS_H);
-    const padB = toUnit(26 - 5.5, -10);
-    const padB2 = toUnit(26, 10);
-    ctx.fillStyle = 'rgba(224, 138, 74, 0.16)';
-    ctx.fillRect(padB.u * CANVAS_W, 0, (padB2.u - padB.u) * CANVAS_W, CANVAS_H);
+    ctx.fillRect(mapPadA.u * CANVAS_W, 0, (mapPadB.u - mapPadA.u) * CANVAS_W, CANVAS_H);
 
     // Markers. Contacts are drawn with an age-based fade: a fresh report is
     // bright, a five-second-old one is a ghost. That difference is the whole
@@ -172,7 +195,7 @@ export function createHud() {
       now: p.now,
     });
     for (const m of markers) {
-      const { u, v } = toUnit(m.x, m.z);
+      const { u, v } = toUnit(m.x, m.z, bounds);
       const px = u * CANVAS_W;
       const py = v * CANVAS_H;
       if (m.kind === 'mate') {
@@ -192,7 +215,7 @@ export function createHud() {
 
     // The player, as an arrow so the heading is readable at a glance.
     if (p.playerPos) {
-      const { u, v } = toUnit(p.playerPos.x, p.playerPos.z);
+      const { u, v } = toUnit(p.playerPos.x, p.playerPos.z, bounds);
       const px = u * CANVAS_W;
       const py = v * CANVAS_H;
       ctx.save();
@@ -522,12 +545,20 @@ export function createHud() {
       drawMinimap(p);
       drawCompass(p);
       if (p.playerPos) {
-        setText(el.minimapLane, locationLabel(p.playerPos.x, p.playerPos.z));
+        setText(el.minimapLane, locationLabel(p.playerPos.x, p.playerPos.z, currentMap));
       }
       return this;
     },
     setFps(fps) {
       setText(el.fps, `${Math.round(fps)} FPS`);
+    },
+    /**
+     * Point the minimap at another map. The projection is cached per map, so a
+     * match on the same map costs nothing; a change reprojects once.
+     */
+    setMap(map) {
+      if (map && map !== currentMap) projectMap(map);
+      return this;
     },
     resetTeamLists() {
       teamKeys.A = '';

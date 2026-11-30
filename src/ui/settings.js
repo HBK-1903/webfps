@@ -2,6 +2,7 @@
 // payload can never wedge the game.
 
 import { DEFAULT_SETTINGS, SETTINGS_LIMITS } from '../core/config.js';
+import { mapIds, DEFAULT_MAP_ID } from '../core/maps/index.js';
 
 const KEY = 'sifirnokta.settings.v1';
 
@@ -44,6 +45,10 @@ export function sanitize(input) {
   out.crosshairGap = Math.round(clamp(input.crosshairGap, SETTINGS_LIMITS.crosshairGap, DEFAULT_SETTINGS.crosshairGap));
   out.crosshairDot = input.crosshairDot === undefined ? DEFAULT_SETTINGS.crosshairDot : Boolean(input.crosshairDot);
   out.difficulty = ['easy', 'normal', 'hard'].includes(input.difficulty) ? input.difficulty : DEFAULT_SETTINGS.difficulty;
+  // Validated against the registry, not passed through: a save file from a build
+  // that shipped a map this one does not have must fall back rather than hand
+  // `createGame` an id it will reject.
+  out.map = mapIds().includes(input.map) ? input.map : DEFAULT_MAP_ID;
   return out;
 }
 

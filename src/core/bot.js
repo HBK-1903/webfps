@@ -7,7 +7,12 @@ import { moveCircle, losClear } from './collision.js';
 import { eyePoint, bodyRadius, hitVolumes } from './actor.js';
 import { directionFromAngles, performShot, anglesTo, castShot } from './combat.js';
 import { activeWeapon, updateWeapon, startReload, tryShoot, releaseTrigger, switchWeapon, cancelReload } from './weapon.js';
-import { ROUTES, ENEMY_SPAWN_AREA, SPAWNS, laneForMirroredSlot } from './map.js';
+import { laneForMirroredSlot } from './map.js';
+import { getMap } from './maps/index.js';
+
+// Used only when a caller (an older test, a hand-built actor) does not pass a
+// map. Real matches always thread `ctx.map` through.
+const DEFAULT_MAP = getMap('facility');
 import { getCoverPoints, pickCoverFor, hiddenFrom } from './cover.js';
 import { registerDamage } from './match.js';
 
@@ -262,8 +267,8 @@ export function refreshHuntZones(coordinator, grid, rng, match) {
 // The slot must come from the spawn row, never from `actor.index`: the human
 // player occupies ALFA's index 0, so index-based slots pushed every ALFA bot one
 // slot up and put every BRAVO bot on slot 0.
-export function laneSlot(actor) {
-  const row = SPAWNS[actor.team];
+export function laneSlot(actor, map = DEFAULT_MAP) {
+  const row = map.spawns[actor.team];
   if (!row || !Number.isFinite(actor.spawnZ)) return 0;
   let best = 0;
   let bestD = Infinity;
@@ -283,9 +288,9 @@ export function laneSlot(actor) {
  * squads are deliberately aimed at each other's half, which is what makes a
  * contact-free round converge instead of circling.
  */
-function squadSweepGoal(coordinator, bot, grid) {
+function squadSweepGoal(coordinator, bot, grid, map) {
   const zone = coordinator.hunt[bot.team];
-  const hz = zone || ENEMY_SPAWN_AREA[bot.team];
+  const hz = zone || map.enemySpawnArea[bot.team];
   // Spread the squad around the zone in a loose line rather than stacking on the
   // exact same cell; the offsets are staggered by slot, not random, so the squad
   // keeps its shape while it moves.
@@ -300,9 +305,10 @@ export function assignLanes(match, coordinator) {
   for (const team of ['A', 'B']) {
     const bots = match.actors.filter((a) => a.team === team && a.brain);
     coordinator.lanes[team] = {};
-    const order = bots.slice().sort((a, b) => laneSlot(a) - laneSlot(b));
+    const map = match.map || DEFAULT_MAP;
+    const order = bots.slice().sort((a, b) => laneSlot(a, map) - laneSlot(b, map));
     for (const bot of order) {
-      const lane = laneForMirroredSlot(team, laneSlot(bot));
+      const lane = laneForMirroredSlot(team, laneSlot(bot, map));
       bot.brain.lane = lane;
       coordinator.lanes[team][bot.id] = lane;
     }
@@ -417,19 +423,19 @@ function setDetour(bot, grid, x, z, match, secs = 6) {
   bot.brain.detourUntil = (match.time || 0) + secs;
 }
 
-function routePoint(bot, lane, index) {
-  const routes = ROUTES[bot.team] && ROUTES[bot.team][lane];
+function routePoint(bot, lane, index, map) {
+  const routes = map.routes[bot.team] && map.routes[bot.team][lane];
   if (!routes || !routes.length) return null;
   return routes[Math.min(index, routes.length - 1)];
 }
 
 /** Pick a route waypoint for advancing, with per-bot lane offsets against clumping. */
-function advanceGoal(bot, grid) {
+function advanceGoal(bot, grid, map) {
   const brain = bot.brain;
   const lane = brain.lane;
-  const route = routePoint(bot, lane, brain.laneIndex);
+  const route = routePoint(bot, lane, brain.laneIndex, map);
   if (!route) return null;
-  const slot = laneSlot(bot);
+  const slot = laneSlot(bot, map);
   const jitterX = ((slot % 3) - 1) * 1.6;
   const jitterZ = (slot % 2 === 0 ? 1 : -1) * 1.2;
   const gx = route.x + jitterX;
@@ -441,15 +447,15 @@ function advanceGoal(bot, grid) {
 }
 
 /** Distance to the current lane waypoint (used to decide if it was really reached). */
-function advanceGoalDistance(bot, grid) {
-  const goal = advanceGoal(bot, grid);
+function advanceGoalDistance(bot, grid, map) {
+  const goal = advanceGoal(bot, grid, map);
   if (!goal) return Infinity;
   return Math.hypot(goal.x - bot.x, goal.z - bot.z);
 }
 
-function tryAdvanceLane(bot) {
+function tryAdvanceLane(bot, map) {
   const brain = bot.brain;
-  const route = ROUTES[bot.team][brain.lane];
+  const route = map.routes[bot.team][brain.lane];
   if (!route) return;
   if (brain.laneIndex < route.length - 1) brain.laneIndex += 1;
 }
@@ -625,8 +631,14 @@ function separateFromOthers(match, bot, boxes, separateRadius = 0.92) {
     // Asymmetric on purpose: the actor that is further from its own goal yields.
     // Pushing both out at once made two bots in a corridor shove each other
     // backwards in a deadlock; this way the squad queues through doorways.
+    //
+    // The exception is the player: a driven actor has no brain and therefore no
+    // goal to compare against, so it must always win the shove or a teammate can
+    // pin it in a doorway. Note that a bot *occupying* the player slot also hits
+    // this branch -- which is why a bot-only balance measurement must give one
+    // brain to each team, not just to the player (see tests/_bots.js).
     if (!other.isPlayer) {
-      const otherGoal = other.brain && other.brain.pathGoal;
+      const otherGoal = other.brain.pathGoal;
       const otherDist = otherGoal ? Math.hypot(otherGoal.x - other.x, otherGoal.z - other.z) : Infinity;
       if (myDist <= otherDist) continue;
     }
@@ -664,7 +676,7 @@ function separateFromOthers(match, bot, boxes, separateRadius = 0.92) {
  * Higher difficulties use cover more often and re-check it more eagerly; the
  * geometry test itself is identical for every difficulty (no cheating cover).
  */
-function updateCoverDecision(match, bot, grid, boxes, ctx) {
+function updateCoverDecision(match, bot, grid, boxes, ctx, map) {
   const brain = bot.brain;
   const prof = brain.profile;
   const threat = brain.targetVisible ? brain.target : null;
@@ -709,7 +721,7 @@ function updateCoverDecision(match, bot, grid, boxes, ctx) {
     }
     brain.coverSpot = null;
   }
-  const points = getCoverPoints(grid);
+  const points = getCoverPoints(grid, map);
   const hideFrom = threat || (brain.lastSeen ? { x: brain.lastSeen.x, z: brain.lastSeen.z } : null);
   let spot = pickCoverFor(bot, points, hideFrom);
   if (spot && coverClaimed(ctx.coordinator, bot, spot, match.time)) spot = null;
@@ -746,6 +758,10 @@ export function updateBot(match, bot, dt, ctx) {
   const brain = bot.brain;
   if (!brain) return;
   const { grid, boxes } = ctx;
+  // Hand-built matches in tests predate `match.map`. Falling back to the
+  // facility keeps them runnable without teaching every call site a map it does
+  // not care about; real matches always carry one.
+  const map = ctx.map || match.map || DEFAULT_MAP;
 
   if (!bot.alive) {
     brain.state = BOT_STATE.DEAD;
@@ -847,7 +863,7 @@ export function updateBot(match, bot, dt, ctx) {
   }
 
   // --- cover decision ---------------------------------------------------
-  updateCoverDecision(match, bot, grid, boxes, ctx);
+  updateCoverDecision(match, bot, grid, boxes, ctx, map);
 
   // --- damage reaction ------------------------------------------------
   if (bot.lastDamageAt > match.time - 0.25 && bot.lastAttackerId !== 0) {
@@ -891,7 +907,7 @@ export function updateBot(match, bot, dt, ctx) {
       brain.statusText = 'ilerliyor';
       const onDetour = brain.detourUntil > match.time && brain.path.length > 0;
       if (!onDetour && (brain.path.length === 0 || brain.repathTimer <= 0)) {
-        const goal = advanceGoal(bot, grid);
+        const goal = advanceGoal(bot, grid, map);
         if (goal) {
           if (!brain.pathGoal || Math.hypot(goal.x - brain.pathGoal.x, goal.z - brain.pathGoal.z) > 1.5) {
             setPathTo(bot, grid, goal.x, goal.z);
@@ -907,9 +923,9 @@ export function updateBot(match, bot, dt, ctx) {
         // point. Detour goals (squad sweep, cover, spawn hunt) also finish here,
         // and treating those as "waypoint done" burned through the whole lane
         // list in a few seconds.
-        const atLanePoint = advanceGoalDistance(bot, grid) < 3.2;
+        const atLanePoint = advanceGoalDistance(bot, grid, map) < 3.2;
         const before = brain.laneIndex;
-        if (atLanePoint) tryAdvanceLane(bot);
+        if (atLanePoint) tryAdvanceLane(bot, map);
         if (before === brain.laneIndex && atLanePoint) {
           // Reached the end of the lane: hold with a little strafing.
           brain.state = BOT_STATE.HOLD;
@@ -929,7 +945,7 @@ export function updateBot(match, bot, dt, ctx) {
       if (ctx.coordinator && ctx.coordinator.hunt[bot.team] && (brain.holdTimer > prof.pushAfter * 0.7 || match.roundElapsed > 24)) {
         // Move to the squad's search zone. This is a *detour*: the lane index is
         // untouched, so the bot can resume its route afterwards.
-        const goal = squadSweepGoal(ctx.coordinator, bot, grid);
+        const goal = squadSweepGoal(ctx.coordinator, bot, grid, map);
         if (goal) {
           setDetour(bot, grid, goal.x, goal.z, match, 7);
           brain.state = BOT_STATE.ADVANCE;
@@ -940,13 +956,13 @@ export function updateBot(match, bot, dt, ctx) {
       }
       if (brain.holdTimer > prof.pushAfter || match.roundElapsed > 32) {
         brain.holdTimer = 0;
-        const route = ROUTES[bot.team][brain.lane];
+        const route = map.routes[bot.team][brain.lane];
         const laneDone = brain.laneIndex >= route.length - 1;
         if (!laneDone && brain.sweepTimer < 6 && ctx.coordinator) {
           // Lane waypoint left, but the round is young and quiet: sweep the
           // squad zone first. Without this a squad walks its lanes, stops, and
           // both teams end up camping opposite corners.
-          const goal = squadSweepGoal(ctx.coordinator, bot, grid);
+          const goal = squadSweepGoal(ctx.coordinator, bot, grid, map);
           if (goal) {
             setDetour(bot, grid, goal.x, goal.z, match, 7);
             brain.state = BOT_STATE.ADVANCE;
@@ -969,8 +985,8 @@ export function updateBot(match, bot, dt, ctx) {
         } else {
           // Lane exhausted: sweep the squad zone, or hunt the enemy spawn area
           // (a known map fact, not knowledge of where a specific enemy stands).
-          const sweep = ctx.coordinator ? squadSweepGoal(ctx.coordinator, bot, grid) : null;
-          const spot = sweep || grid.randomWalkable(brain.rng, ENEMY_SPAWN_AREA[bot.team]);
+          const sweep = ctx.coordinator ? squadSweepGoal(ctx.coordinator, bot, grid, map) : null;
+          const spot = sweep || grid.randomWalkable(brain.rng, map.enemySpawnArea[bot.team]);
           if (spot) {
             setDetour(bot, grid, spot.x, spot.z, match, sweep ? 7 : 9);
             brain.state = BOT_STATE.ADVANCE;
@@ -988,7 +1004,7 @@ export function updateBot(match, bot, dt, ctx) {
       if (brain.decisionTimer <= 0) {
         brain.decisionTimer = prof.decisionInterval * 3 + brain.rng() * 2;
         if (brain.rng() < prof.coverUse * 0.5) {
-          const route = ROUTES[bot.team][brain.lane];
+          const route = map.routes[bot.team][brain.lane];
           const p = route[Math.min(brain.laneIndex, route.length - 1)];
           const spot = grid.randomWalkable(brain.rng, { minX: p.x - 4, maxX: p.x + 4, minZ: p.z - 4, maxZ: p.z + 4 });
           setPathTo(bot, grid, spot.x, spot.z);
@@ -1014,14 +1030,14 @@ export function updateBot(match, bot, dt, ctx) {
           brain.investigateTimer = 0;
           brain.path = [];
           brain.state = BOT_STATE.ADVANCE;
-          if (advanceGoalDistance(bot, grid) < 3.2) tryAdvanceLane(bot);
+          if (advanceGoalDistance(bot, grid, map) < 3.2) tryAdvanceLane(bot, map);
         }
       } else if (brain.investigateTimer <= 0) {
         brain.state = BOT_STATE.ADVANCE;
       } else {
         // No remembered position: sweep the lane area rather than freeze.
         if (brain.path.length === 0 && brain.repathTimer <= 0) {
-          const route = ROUTES[bot.team][brain.lane];
+          const route = map.routes[bot.team][brain.lane];
           const p = route[Math.min(brain.laneIndex, route.length - 1)];
           const spot = grid.randomWalkable(brain.rng, { minX: p.x - 6, maxX: p.x + 6, minZ: p.z - 6, maxZ: p.z + 6 });
           if (spot) setPathTo(bot, grid, spot.x, spot.z);

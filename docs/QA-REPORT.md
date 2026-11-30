@@ -1,6 +1,6 @@
 # QA RAPORU — SIFIR NOKTA
 
-Üretim: `node tools/qa.mjs` · 2026-11-29 17:53 UTC
+Üretim: `node tools/qa.mjs` · 2026-11-30 05:03 UTC
 
 | Geçti | Uyarı | Hata |
 |---|---|---|

@@ -11,10 +11,18 @@
 // not) can be tested headlessly, and the renderer is free to draw it however it
 // likes.
 
-import { MAP } from './map.js';
+import { getMap } from './maps/index.js';
 
-/** Map extents used for normalising world positions to 0..1. */
-export const MAP_BOUNDS = { ...MAP.bounds };
+/**
+ * Map extents used for normalising world positions to 0..1.
+ *
+ * Kept as a live view of the *default* map for callers that have no map in hand
+ * (older tests, the tactical-map unit tests). Anything drawn for a real match
+ * passes its own bounds to `toUnit` instead, because there is now more than one
+ * map and normalising arena coordinates against facility extents would put every
+ * marker in the wrong place.
+ */
+export const MAP_BOUNDS = { ...getMap('facility').bounds };
 
 /**
  * Normalise a world position to the unit square, with x to the right and z
@@ -22,8 +30,8 @@ export const MAP_BOUNDS = { ...MAP.bounds };
  * drawing +z downwards puts team A at the top and team B at the bottom, which
  * is the orientation the compass text also uses.
  */
-export function toUnit(x, z) {
-  const { minX, maxX, minZ, maxZ } = MAP_BOUNDS;
+export function toUnit(x, z, bounds = MAP_BOUNDS) {
+  const { minX, maxX, minZ, maxZ } = bounds;
   return {
     u: (x - minX) / (maxX - minX),
     v: (z - minZ) / (maxZ - minZ),
@@ -70,15 +78,43 @@ export function cardinal(yaw) {
  * "in the north lane" while they are actually in the open between lanes would
  * be worse than saying nothing.
  */
-const LANE_CENTRES = [
-  { z: -13.5, id: 'north', label: 'KUZEY', color: 0x8a6a42 },
-  { z: 0, id: 'mid', label: 'ORTA', color: 0x6f7a52 },
-  { z: 13.5, id: 'south', label: 'GÜNEY', color: 0x3f6a7d },
+const LANE_LABELS = [
+  { id: 'north', label: 'KUZEY', color: 0x8a6a42 },
+  { id: 'mid', label: 'ORTA', color: 0x6f7a52 },
+  { id: 'south', label: 'GÜNEY', color: 0x3f6a7d },
 ];
 const LANE_HALF_WIDTH = 4.0;
 
-export function laneAt(z) {
-  for (const lane of LANE_CENTRES) {
+/**
+ * Lane centres for a map, derived from its routes.
+ *
+ * These used to be three literal z values that matched the facility by hand.
+ * On a second map they would name the wrong lane -- and every label would still
+ * read plausibly, which is the kind of bug that survives a manual test. The
+ * centre of a lane is the mean z of its waypoints; the lanes are still called
+ * north/mid/south in the order the routes declare them.
+ */
+export function laneCentres(map = getMap('facility')) {
+  const routes = map.routes.A;
+  const pick = (name) => {
+    const pts = routes[name];
+    return pts && pts.length ? pts.reduce((sum, p) => sum + p.z, 0) / pts.length : null;
+  };
+  const out = [];
+  for (const meta of LANE_LABELS) {
+    const z = pick(meta.id);
+    if (z !== null) out.push({ ...meta, z });
+  }
+  // Routes are authored north/mid/south; consistent ordering keeps LANE_CENTRES
+  // indices meaningful for the "between two lanes" fallback text.
+  return out.sort((a, b) => a.z - b.z);
+}
+
+const LANE_CENTRES = laneCentres();
+
+export function laneAt(z, map = getMap('facility')) {
+  const centres = map.routes === getMap('facility').routes ? LANE_CENTRES : laneCentres(map);
+  for (const lane of centres) {
     if (Math.abs(z - lane.z) <= LANE_HALF_WIDTH) return lane;
   }
   return null;
@@ -145,18 +181,19 @@ export function buildMarkers({ player, teamMates, contacts, now }) {
  * based on which end of the map they are at otherwise. The point is to answer
  * the question without lying about precision.
  */
-export function locationLabel(x, z) {
-  const lane = laneAt(z);
-  const { minX, maxX } = MAP_BOUNDS;
+export function locationLabel(x, z, map = getMap('facility')) {
+  const lane = laneAt(z, map);
+  const { minX, maxX } = map.bounds;
   const side = x < minX + (maxX - minX) * 0.34 ? 'ALFA' : x > minX + (maxX - minX) * 0.66 ? 'BRAVO' : 'MERKEZ';
   if (lane) return `${side} · ${lane.label}`;
   // Between two lanes. Naming the pair is honest and still useful: "between
   // mid and south" tells you which way to turn, whereas the earlier "ŞERİT
   // DIŞI" ("off-lane") was technically true and completely unhelpful — and it
   // was the first thing a player saw, because both spawns sit between lanes.
-  const north = LANE_CENTRES[0];
-  const mid = LANE_CENTRES[1];
-  const south = LANE_CENTRES[2];
+  const centres = map.routes === getMap('facility').routes ? LANE_CENTRES : laneCentres(map);
+  const north = centres[0];
+  const mid = centres[1];
+  const south = centres[2];
   let label;
   if (z < mid.z) label = `${north.label}–${mid.label} ARASI`;
   else label = `${mid.label}–${south.label} ARASI`;

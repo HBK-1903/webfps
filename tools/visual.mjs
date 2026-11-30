@@ -39,6 +39,10 @@ const flag = (name, fallback) => {
 // and the rest of the tooling (matrix.mjs, sim.mjs).
 const DIFFICULTY_LABELS = { easy: 'KOLAY', normal: 'NORMAL', hard: 'ZOR' };
 const DIFFICULTY = flag('difficulty', 'normal');
+// Which map to exercise. Default is whatever the saved settings pick, so the
+// suite keeps testing the same thing it always did; 'arena' lets the second map
+// be driven end to end instead of being assumed to work because it boots.
+const MAP = flag('map', null);
 const OUT = path.resolve(ROOT, flag('out', 'screenshots'));
 const URL_UNDER_TEST = flag('url', `http://127.0.0.1:${process.env.PORT || 5173}/dist/SifirNokta.html`);
 const WANT_JSON = args.includes('--json');
@@ -90,7 +94,13 @@ async function main() {
 
   // The single-file build tries to register a service worker that is not there.
   // That 404 is expected; anything else is a real failure.
-  page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
+  // Keep the first stack frames: a message like "Cannot read properties of null
+  // (reading 'yaw')" names the symptom and not the cause, and the step that
+  // reports it is three interactions downstream of where it happened.
+  page.on('pageerror', (e) => {
+    const where = (e.stack || '').split('\n').slice(1, 4).map((l) => l.trim()).join(' | ');
+    errors.push(`pageerror: ${e.message}${where ? ` @ ${where}` : ''}`);
+  });
   page.on('console', (m) => {
     if (m.type() !== 'error') return;
     const t = m.text();
@@ -150,6 +160,15 @@ async function main() {
   const diff = await page.evaluate(() =>
     [...document.querySelectorAll('.screen')].find((s) => !s.classList.contains('hidden'))?.id);
   step('Zorluk seçimi açıldı', diff === 'difficulty-screen', diff);
+
+  // ── 3b. map picker ────────────────────────────────────────────────────────
+  const mapCards = await page.evaluate(() =>
+    [...document.querySelectorAll('.map-card')].map((c) => c.dataset.map));
+  step('Harita seçimi listeleniyor', mapCards.length >= 2, mapCards.join(', '));
+  if (MAP) {
+    assert(await page.click(`.map-card[data-map="${MAP}"]`).then(() => true, () => false), `${MAP} kartı yok`);
+    await page.waitForTimeout(250);
+  }
 
   // ── 4. match starts ───────────────────────────────────────────────────────
   assert(await clickByText(new RegExp(DIFFICULTY_LABELS[DIFFICULTY], 'i')), `${DIFFICULTY} düğmesi yok`);
@@ -212,6 +231,19 @@ async function main() {
     };
   });
   step('HUD görünür, menü kapalı', live.hud && live.menus.length === 0, live.canvas);
+
+  // The map the game actually built, not the card that was clicked: a picker
+  // that highlights correctly and a game that ignores it looks identical from
+  // the menu.
+  const liveMap = await page.evaluate(() => {
+    const a = globalThis.__SIFIR_NOKTA__;
+    return a?.game ? { id: a.game.map.id, match: a.game.match.map.id, width: a.scene.world.floor.geometry.parameters.width } : null;
+  });
+  step(
+    'Maç seçilen haritada oynanıyor',
+    !!liveMap && liveMap.id === liveMap.match && (!MAP || liveMap.id === MAP),
+    liveMap ? `${liveMap.id} (${liveMap.width} m zemin)` : 'oyun yok',
+  );
 
   // ── 5. crosshair geometry ─────────────────────────────────────────────────
   // This answers the original complaint ("the crosshair is not where I shoot")
@@ -679,16 +711,42 @@ async function main() {
     const app = globalThis.__SIFIR_NOKTA__;
     if (!app?.game) return { error: 'oyun yok' };
     const g = app.game;
+    // These steps measure UI behaviour, not how long a round lasts. On the open
+    // arena map a round can be decided in under a minute, and the waits below
+    // (the killcam hand-off alone can take thirty seconds of wall clock) then
+    // straddle a round boundary: the report resets to "Raund devam ediyor…",
+    // the squad respawns, and the step fails for a reason that has nothing to do
+    // with what it claims to test. Start from a known live round with both
+    // squads up, and record the round number so a boundary that happens anyway
+    // is visible in the output rather than mistaken for a product bug.
+    for (const a of g.match.actors) {
+      if (!a.alive) {
+        a.alive = true;
+        a.health = 100;
+        a.armor = 50;
+      }
+    }
+    g.match.phase = 'live';
+    g.match.roundElapsed = 0;
+    g.deathInfo = null;
+    const baslangicRaund = g.match.round;
     const { registerDamage } = await import('/src/core/match.js');
     const foe = g.match.actors.find((a) => a.team !== g.player.team && a.alive);
     if (!foe) return { error: 'düşman yok' };
     foe.x = g.player.x + 8;
     foe.z = g.player.z;
-    // Damage this round is what the death report must show, so it is pinned to a
-    // known value before the kill. The match total is set to a different number
-    // on purpose: showing that instead would look plausible and be wrong.
-    g.stats.damageDealt = 87;
+    // Damage this round is what the death report must show. The match total is
+    // set to a different number on purpose: showing that instead would look
+    // plausible and be wrong.
+    //
+    // Pinned immediately before the kill. Writing it earlier -- before the
+    // killcam hand-off wait, which can run for thirty seconds of wall clock --
+    // let a round boundary zero `game.stats` in between, so the report then
+    // correctly said "no damage this round". That read like a broken feature
+    // and was a broken measurement.
     g.matchStats.damageDealt = 4321;
+    g.stats.damageDealt = 87;
+    const damageBeforeKill = g.stats.damageDealt;
     registerDamage(g.match, foe, g.player, {
       healthLost: g.player.health,
       headshot: true,
@@ -708,6 +766,9 @@ async function main() {
       detail: document.getElementById('death-detail')?.textContent || '',
       sub: document.getElementById('death-sub')?.textContent || '',
       roundDamage: g.deathInfo ? g.deathInfo.roundDamage : null,
+      damageBeforeKill,
+      // Visibility into whether a round boundary was crossed while measuring.
+      raund: `${baslangicRaund}→${g.match.round}`,
       headshot: !document.getElementById('death-headshot')?.classList.contains('hidden'),
       spectateMode: g.spectate.mode,
       spectateId: g.spectate.targetId,
@@ -725,10 +786,17 @@ async function main() {
       /·/.test(death.detail),
       death.detail || '(boş)',
     );
+    // Expect whatever the round counter held at the kill, which is at least the
+    // pinned value: a stray bot shot landing in between adds to it legitimately.
+    // What must never happen is the *match* total appearing, or a report
+    // claiming zero damage that was clearly dealt.
     step(
       'Ölüm raporu raundluk hasarı gösteriyor',
-      /87 hasar/.test(death.sub) && !/4321/.test(death.sub),
-      death.sub || '(boş)',
+      death.roundDamage > 0 &&
+        death.roundDamage >= death.damageBeforeKill &&
+        death.roundDamage < 4321 &&
+        new RegExp(`${death.roundDamage} hasar`).test(death.sub),
+      `${death.sub || '(boş)'} · raund ${death.roundDamage}`,
     );
     step(
       'Kamera cesetten ayrılıyor',
@@ -740,6 +808,17 @@ async function main() {
   // Q / E cycle between teammates.
   const cycled = await page.evaluate(async () => {
     const g = globalThis.__SIFIR_NOKTA__.game;
+    // The spectator can only cycle through *living* teammates. By this point in
+    // the run the squad may have been wiped -- on the open arena map that is the
+    // normal outcome of two minutes of bot fire -- and then there is nothing to
+    // cycle to. Reviving them measures the cycling itself, which is what this
+    // step is about, instead of measuring how the round happened to go.
+    for (const a of g.match.actors) {
+      if (a !== g.player && a.team === g.player.team && !a.alive) {
+        a.alive = true;
+        a.health = 100;
+      }
+    }
     const before = g.spectate.targetId;
     window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyE' }));
     await new Promise((r) => setTimeout(r, 400));
@@ -759,6 +838,15 @@ async function main() {
   // Possession.
   const taken = await page.evaluate(async () => {
     const g = globalThis.__SIFIR_NOKTA__.game;
+    // Possession only transfers to a *living* teammate (`possess` returns null
+    // otherwise), so a wiped squad makes this step silently measure nothing. The
+    // step is about the transfer, so make sure there is someone to transfer to.
+    for (const a of g.match.actors) {
+      if (a !== g.player && a.team === g.player.team && !a.alive) {
+        a.alive = true;
+        a.health = 100;
+      }
+    }
     const beforeId = g.player.id;
     window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyF' }));
     await new Promise((r) => setTimeout(r, 600));
@@ -774,8 +862,14 @@ async function main() {
   });
   measurements.possess = taken;
   step(
+    // `afterId` is the id of the actor now marked as the player. If the transfer
+    // was refused it still changes -- the old body keeps its brain once the
+    // player has died, so `g.player` no longer points at what it did -- which is
+    // why "the id changed" alone passed for a possession that never happened.
+    // The two steps together are the real assertion: exactly one actor is the
+    // player, it is not the old body, and it has no brain.
     'Devralma oyuncuyu değiştiriyor',
-    taken.afterId !== taken.beforeId && taken.alive,
+    taken.afterId !== taken.beforeId && taken.alive && taken.playerCount === 1 && !taken.hasBrain,
     `${taken.beforeId} → ${taken.afterId}`,
   );
   step(
@@ -815,11 +909,37 @@ async function main() {
     // ten seconds of wall clock; the 1.8 s window therefore needs close to
     // twenty. Poll for it, and treat a short buffer as a test-environment
     // limitation rather than a product failure.
+    // Same reasoning as the death report above: hold the round steady while the
+    // buffer fills, otherwise a round boundary clears the footage mid-wait.
+    for (const a of g.match.actors) {
+      if (!a.alive) {
+        a.alive = true;
+        a.health = 100;
+        a.armor = 50;
+      }
+    }
+    g.match.phase = 'live';
+    g.match.roundElapsed = 0;
     g.input.forward = 1;
     const deadline = Date.now() + 40000;
     while (Date.now() < deadline) {
+      // Keep the player alive while the buffer fills. This step needs the
+      // player to be *killable at the end*; on an open map a bot picks them off
+      // during the forty seconds it takes to accumulate footage at ~2 fps, and
+      // the kill that follows is a no-op. The symptom was a killcam step
+      // reporting "bitti false (t=null)" on the arena and passing on the
+      // facility -- which reads like a map bug and is really the harness
+      // getting shot.
+      g.player.health = 100;
+      g.player.armor = 50;
+      // Ask for *more than* the buffer can hold (KILLCAM_SECONDS is 1.8, and the
+      // recorder trims to exactly that). Waiting for 1.6 left the break to be
+      // decided by whether a trim happened to land between polls: the buffer then
+      // held 0.5-0.9 s, `killcamUsable` correctly declined the replay, and the
+      // step reported "killcam başlıyor: null". Waiting for 2.0 guarantees a
+      // trim has run and the buffer is at its full, usable length.
       const frames = g.killcam.frames;
-      if (frames.length > 1 && frames[frames.length - 1].t - frames[0].t > 1.6) break;
+      if (frames.length > 1 && frames[frames.length - 1].t - frames[0].t > 2.0) break;
       await new Promise((r) => setTimeout(r, 200));
     }
     g.input.forward = 0;
@@ -827,10 +947,35 @@ async function main() {
       ? g.killcam.frames[g.killcam.frames.length - 1].t - g.killcam.frames[0].t
       : 0;
     const { registerDamage } = await import('/src/core/match.js');
-    const foe = g.match.actors.find((a) => a.team !== g.player.team && a.alive);
-    if (!foe) return { error: 'düşman yok' };
+    // Someone has to be able to kill the player. By the time the buffer is full
+    // the opposing squad can be wiped, and then there is nobody to die to --
+    // reported as "Killcam — düşman yok" and indistinguishable from a broken
+    // feature. Revive one enemy and hold everything else fixed.
+    let foe = g.match.actors.find((a) => a.team !== g.player.team && a.alive);
+    if (!foe) {
+      foe = g.match.actors.find((a) => a.team !== g.player.team);
+      if (foe) {
+        foe.alive = true;
+        foe.health = 100;
+      }
+    }
+    if (!foe) {
+      return {
+        error: `düşman yok (faz ${g.match.phase}, raund ${g.match.round}, ` +
+          `canlı ${g.match.actors.filter((a) => a.alive).length})`,
+      };
+    }
     foe.x = g.player.x + 8;
     foe.z = g.player.z - 4;
+    const killDurum = () => ({
+      faz: g.match.phase, raund: g.match.round, olu: !g.player.alive,
+      kare: g.killcam.frames.length,
+      aralik: g.killcam.frames.length
+        ? +(g.killcam.frames.at(-1).t - g.killcam.frames[0].t).toFixed(2) : 0,
+      playback: g.killcamPlayback ? 'var' : 'yok',
+      canli: g.match.actors.filter((a) => a.alive).length,
+    });
+    const once = killDurum();
     // The killer is a bot and walks on after the shot, so its live position is
     // useless as a reference by the time this is measured. The authoritative
     // anchor is `killerEye`, which the replay records once at death and never
@@ -948,11 +1093,12 @@ async function main() {
       killerPos: kb ? { x: +kb.killerEye.x.toFixed(1), z: +kb.killerEye.z.toFixed(1) } : null,
       bar: !document.getElementById('killcam-bar')?.classList.contains('hidden'),
       overlayHidden: document.getElementById('death-overlay')?.classList.contains('hidden'),
+      teshis: { once, footage },
     };
   });
   measurements.killcam = killcam;
   if (killcam.error) {
-    step('Killcam', false, killcam.error);
+    step('Killcam', false, `${killcam.error} ${JSON.stringify(killcam.teshis)}`);
   } else if (killcam.shortBuffer) {
     const why = `atlandı: ${killcam.footage} sn görüntü birikti, replay için ≥0.9 sn gerekli`;
     step('Killcam başlıyor', true, why);
@@ -1001,10 +1147,20 @@ async function main() {
     // so a fixed 80 x 250 ms budget runs out on a loaded box and reports a
     // hand-off that simply had not happened yet.
     if (g.killcamPlayback) g.killcamPlayback.t = g.killcamPlayback.end - 0.01;
+    // The loop advances match time only while the page renders. At ~2 fps with dt
+    // clamped to 0.05, 0.01 s of replay can take several hundred milliseconds of
+    // wall clock, and `done` is set a frame after `t` reaches `end` -- so a
+    // measurement taken the moment `t` looks finished reads `bitti false
+    // (t=16.79/16.80)`. Wait for `done`, and keep the reported t so a genuinely
+    // stuck replay is still visible in the output.
     const handOffBy = Date.now() + 30000;
-    while (g.killcamPlayback && !g.killcamPlayback.done && Date.now() < handOffBy) {
+    while (Date.now() < handOffBy) {
+      if (!g.killcamPlayback) break;
+      if (g.killcamPlayback.done && g.killcamPlayback.t >= g.killcamPlayback.end) break;
       await new Promise((r) => setTimeout(r, 100));
     }
+    // One more frame for the spectator camera to take over from the replay.
+    await new Promise((r) => setTimeout(r, 400));
     // The HUD applies the change on its next frame; at ~2 fps give it two.
     const hudBy = Date.now() + 5000;
     while (Date.now() < hudBy) {

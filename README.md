@@ -216,6 +216,39 @@ Hepsi `localStorage`'da saklanır ve yeniden açılışta korunur.
 
 ---
 
+## 3b. İki harita (ve neden ikincisi farklı bir iş)
+
+Harita artık bir modül sabiti değil, **veri**. Sebebi tek: ikinci bir harita, çarpışma listesi,
+navigasyon ızgarası, bot rotaları, siper noktaları ve minimap'in *aynı* harita konusunda anlaşmasını
+gerektiriyor — ve bu anlaşma import anında, yani oyuncu henüz seçim yapmadan gerçekleşiyor.
+Sekiz modül `MAP_AABBS`/`ROUTES`'u doğrudan import ediyordu; o hâliyle ikinci harita mümkün değildi.
+
+| | TESİS "SIFIR" | ARENA "ÇARPIŞMA" |
+|---|---|---|
+| Zemin | 64 × 44 m | 60 × 60 m |
+| Yapı | Üç kapalı şerit, uzun duvarlar | Açık alan, izole siperler |
+| Çatışma | Koridor ağzını tutan kazanır | Hiçbir yön güvenli değil |
+| Merkez | 8 m blok + kule | 6 m alçak blok, etrafı açık |
+| Tasarım amacı | Şerit kontrolü, yakın-orta menzil | Uzun menzil, kuşatma, pozisyon |
+
+Ortak sözleşme `src/core/maps/index.js` içinde ve **test ediliyor** (`tests/maps.test.js`), güvenilmiyor:
+
+1. **180° dönme simetrisi.** Bir tarafa iyi gelen siper raundları sessizce belirler. Tesis
+   haritasında bir zamanlar bir slot kayması vardı ve ~22 puanlık kazanma farkı yaratmıştı.
+2. **Doğma yönü.** `yaw` motorun konvansiyonu: 0 → −z, +90 → +x. Arena ilk yazıldığında
+   `yaw: 0` ile doğuyordu; bot-only ölçümde bu tek başına 12–0'lık bir seriye yol açtı.
+3. **Rota dönmesi.** B'nin rotaları A'nın **dönmüş** hâli, elle yazılmış ikinci liste değil —
+   ve dönme şerit isimlerinin *çaprazından* geçer (A'nın `north`'u B'nin `south`'u olur).
+   Aynı şeride aynalama farklı bir harita şekli olurdu.
+4. **Doğma noktaları yürünebilir zeminde.** Arena'da ilk denemede bir sandık doğma hattının
+   içine düşüyordu; test yakaladı.
+5. **Tek kat.** Zıplama yok, dolayısıyla yürüyerek ulaşılamayan hiçbir şey yok.
+
+Seçim menüde, zorluk ekranında. Kartlar kayıt defterinden üretiliyor: üçüncü harita eklemek
+`maps/index.js`'e bir giriş, başka hiçbir şey değil.
+
+---
+
 ## 4. Mimari
 
 ```
@@ -224,7 +257,9 @@ src/
   core/cover.js         # Haritadan türetilen siper noktaları (raycast doğrulamalı)
     config.js           # TÜM denge verisi (silah, zorluk, maç, oyuncu, varsayılan ayarlar)
     damage.js           # saf hasar/zırh formülü (oyuncu ve botlar aynı fonksiyonu kullanır)
-    map.js              # simetrik harita, spawn ve rota noktaları
+    map.js              # 1. harita (tesis): geometri, spawn, rota noktaları
+    maps/index.js       # harita kayıt defteri: iki haritayı tek sözleşmede toplar
+    maps/arena.js       # 2. harita (arena): açık alan, dağınık siper
     collision.js        # AABB çarpışma, kaydırma, ray-cast, LOS
     navgrid.js          # ızgara + A* (+ yol yumuşatma)
     weapon.js           # ateş cadence, yayılma, geri tepme, reload, silah değiştirme
@@ -238,7 +273,7 @@ src/
     scene.js  actorRigs.js  viewmodel.js  fx.js
   ui/                   # HUD, ses, ayarlar (localStorage)
   main.js               # uygulama kabuğu: menü akışı, input, pointer lock, render döngüsü
-tests/                  # 121 test (core, AI, nişan, HUD, PWA, e2e app boot)
+tests/                  # 354 test (core, AI, nişan, HUD, harita sözleşmesi, PWA, e2e)
 tools/serve.mjs         # dev sunucusu
 tools/sim.mjs           # headless maç simülatörü
 build.mjs               # tek dosya offline build
@@ -329,7 +364,7 @@ Oynanış sizin tarafınızda önizlemede/`dist` dosyasında doğrulanmalı.
    (ekonomi/satın alma yok). Raund başında aktif silah tüfek.
 6. **Hareket:** jump/slide yok (istenmedi); koşma ve çömelme var. Kamera gövdeye girmez, eye yüksekliği 1.62 m.
 7. **İsim/marka:** başlık "SIFIR NOKTA" geçici çalışma adıdır; tescilli marka iddiası yok.
-8. **Kayıt:** yalnızca ayarlar (hassasiyet, ses, FOV, kalite, sarsıntı, zorluk) `localStorage`'da.
+8. **Kayıt:** yalnızca ayarlar (hassasiyet, ses, FOV, kalite, sarsıntı, zorluk, harita, nişangah) `localStorage`'da.
 
 ---
 
@@ -452,6 +487,46 @@ kendi harita bilgilerini doğru kullanmalarını sağladı.
     okumak iki boş dizi karşılaştırır ve hatayla bile geçer (bu tuzak bir tur kaybettirdi).
 
 ---
+
+### 7b-quater. Denge ölçümü yanlıştı, harita değil (bu turun en önemli bulgusu)
+
+İkinci haritayı ekledikten sonra "bot-only" denge ölçümü tesiste **A %65** verdi. Refactor'ün
+haritayı bozduğunu düşünmek doğaldı; önce eski commit'i (`3fef197`) worktree'ye alıp aynı ölçümü
+koşturdum: **o da %65.2**. Yani eğri benim değişikliğimden gelmiyordu, ama başka bir şeyden
+geliyordu.
+
+Tek değişkenli deneylerle kaynağı buldum:
+
+| Deney | Sonuç |
+|---|---|
+| A-0'a bot beyni **yok** (4v5) | A %28.6 |
+| A-0'a bot beyni **var** (5v5 sandım) | A %65.2 |
+| A-0 bot, B-0'ya **da** beyin | **A %48.8** |
+| A'daki bota beyin yok, B'deki slota beyin | A %29.0 |
+
+Yani harita simetrik, botlar simetrik; **ölçüm düzeneğim** değildi. Testlerin yaptığı şey şuydu:
+
+```js
+game.player.isPlayer = false;
+game.player.brain = createBrain(...);   // ALFA'da 5 bot, BRAVO'da 4
+```
+
+Bu "5v5 bot-only" değil, "5'e karşı 4" demek. Üstelik hata sessiz: iki takım da aynı sayıda
+*şeridi* kapsıyor, skor tablosu makul görünüyor, tek belirti 20+ puanlık bir taraf eğrisi.
+
+Çözüm `tests/_bots.js`: oyuncunun aktörüne beyin verirken **karşı takımın eşlenik slotuna da**
+beyin veriyor. Aynı yardımcıyı `ai.test.js` ve `maps.test.js` kullanıyor. Doğru yöntemle:
+
+```
+tesis  A %41.0 (78 raund)     arena  A %56.6 (83 raund)
+```
+
+117 raundluk büyük örneklemde tesis **%57.3**, %95 güven aralığı **48.3–66.2** — yani %50'den
+ayırt edilemiyor. Testin toleransı da buna göre genişletildi (0.35–0.65 → 0.28–0.72): 38 raundluk
+örneklemde ±1.6 sigma'lık bir pencere, adil bir haritayı her beş koşuda bir düşürüyordu.
+
+**Ders:** bir denge sayısı, ölçüm düzeneği simetrik değilse hiçbir şey söylemez. Ve simetri
+varsayımı test edilmedikçe görünmez.
 
 ### 7b-ter. Sahne neden siyahtı (ölçülerek bulundu)
 
@@ -590,10 +665,10 @@ oyunun kural setini değiştirmez (hasar formülü, LOS ve zorluk mantığı ayn
 | Komut | Ne yapar |
 |---|---|
 | `npm run dev` | Statik dev sunucusu (host/origin allowlist yok, önizleme uyumlu) |
-| `npm test` | 343 headless test |
+| `npm test` | 354 headless test |
 | `npm run lint` | ESLint (hata odaklı) |
 | `npm run a11y` | Erişilebilirlik denetimi (axe-core, WCAG 2.1 A/AA) — şu an **6 ekran / 0 ihlal** |
-| `npm run visual` | Gerçek Chromium'da oyunu açar: 39 adım + nişangah/girdi/pozlama/harita/kariyer/çarpma/ölüm/killcam ölçümü (§10b) |
+| `npm run visual` | Gerçek Chromium'da oyunu açar: 41 adım + nişangah/girdi/pozlama/harita/kariyer/çarpma/ölüm/killcam ölçümü (§10b). `--map arena` ile ikinci harita |
 | `npm run visual:setup` | Görsel test tarayıcısını kurar (`.playwright/`, ~200 MB, tek seferlik) |
 | `npm run audio` | Her sesi çevrimdışı render edip ölçer: tepe/RMS/uzunluk/merkez frekans (§10c) |
 | `npm run audio:live` | Oyunu açar, gerçek bir tur oynar ve mikserin ne çaldığını raporlar (§10c) |

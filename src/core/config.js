@@ -207,6 +207,9 @@ export const DEFAULT_SETTINGS = {
   crosshairSize: 7,
   crosshairGap: 6,
   crosshairDot: true,
+  // Which map to play. Kept in settings so the choice survives a reload; the
+  // value is validated against the map registry when it is loaded.
+  map: 'facility',
 };
 
 export const SETTINGS_LIMITS = {

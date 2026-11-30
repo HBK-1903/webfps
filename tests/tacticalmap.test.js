@@ -256,8 +256,13 @@ test('the map geometry module stays free of DOM and THREE', async () => {
   const src = readFileSync(new URL('../src/core/tacticalmap.js', import.meta.url), 'utf8');
   assert.ok(!/from ['"]three['"]/.test(src), 'tacticalmap.js three.js içe aktarmamalı');
   assert.ok(!/document\.|window\.|getContext/.test(src), 'tacticalmap.js DOM kullanmamalı');
-  // Sanity: it does import the map, which is plain data.
-  assert.match(src, /from '\.\/map\.js'/);
+  // Sanity: it imports the map registry, which is plain data. The path moved to
+  // maps/index.js when a second map landed; what matters is still that the map
+  // itself is data and brings no renderer with it.
+  assert.match(src, /from '\.\/maps\/index\.js'/);
+  assert.ok(!/from ['"]three['"]/.test(
+    (await import('node:fs')).readFileSync(new URL('../src/core/maps/index.js', import.meta.url), 'utf8'),
+  ), 'the map registry must not pull in three.js');
 });
 
 test('the same seed reproduces a match only after actor ids are reset', () => {

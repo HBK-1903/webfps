@@ -3,7 +3,7 @@
 
 import { MATCH, DIFFICULTY } from './config.js';
 import { createActor, resetActorForRound, markDead, NAMES_A, NAMES_B } from './actor.js';
-import { SPAWNS } from './map.js';
+import { getMap, DEFAULT_MAP_ID } from './maps/index.js';
 import { activeWeapon } from './weapon.js';
 
 export const PHASE = {
@@ -13,7 +13,7 @@ export const PHASE = {
   MATCH_END: 'match_end',
 };
 
-export function createMatch({ difficulty = 'normal' } = {}) {
+export function createMatch({ difficulty = 'normal', map: mapId = DEFAULT_MAP_ID } = {}) {
   const profile = DIFFICULTY[difficulty] || DIFFICULTY.normal;
   const actors = [];
   for (let i = 0; i < MATCH.teamSize; i++) {
@@ -40,6 +40,7 @@ export function createMatch({ difficulty = 'normal' } = {}) {
   const match = {
     difficulty: profile.id,
     profile,
+    map: getMap(mapId),
     actors,
     phase: PHASE.FREEZE,
     phaseTime: MATCH.freezeTime,
@@ -105,8 +106,8 @@ export function beginRound(match) {
   match.roundEndTimer = 0;
   match.roundKills = [];
   match.roundElapsed = 0;
-  const spawnsA = SPAWNS.A;
-  const spawnsB = SPAWNS.B;
+  const spawnsA = match.map.spawns.A;
+  const spawnsB = match.map.spawns.B;
   for (const a of match.actors) {
     const spawn = a.team === 'A' ? spawnsA[a.index % spawnsA.length] : spawnsB[a.index % spawnsB.length];
     resetActorForRound(a, spawn);
