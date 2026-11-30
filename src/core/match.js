@@ -246,7 +246,13 @@ export function registerDamage(match, attacker, victim, result) {
     // was a headshot. The `death` event only carries the victim, so the killer
     // side of the story is recorded here, where both actors are in hand —
     // `Bot.onShot` resolves long before the death event is drained.
-    match.lastDeath = {
+    //
+    // Attached to `match.roundKills` as well, because that list is append-only
+    // for the round while `lastDeath` is a single overwritten slot. The death
+    // event is emitted by `killActor` before this record exists, so a consumer
+    // cannot snapshot it at event time; the round kill list is what lets the
+    // game pair an event with the right record after the fact.
+    const death = {
       attackerId: attacker.id,
       attackerName: attacker.name,
       victimId: victim.id,
@@ -269,6 +275,8 @@ export function registerDamage(match, attacker, victim, result) {
       ),
       at: match.time,
     };
+    match.lastDeath = death;
+    match.roundKills[match.roundKills.length - 1].death = death;
     return { died: true };
   }
   return { died: false };

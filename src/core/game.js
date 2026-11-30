@@ -538,7 +538,21 @@ export function updateGame(game, dtRaw) {
   const events = drainEvents(match);
   for (const e of events) {
     if (e.type === 'death') {
-      if (!game.player.alive && e.actorId === game.player.id) onPlayerDeath(game);
+      if (!game.player.alive && e.actorId === game.player.id) {
+        // Pair this death with *its own* record instead of reading the shared
+        // `lastDeath` slot a tick late. Every kill overwrites that slot, so when
+        // a teammate died in the same burst of fire the report found somebody
+        // else's record, the victimId check failed, and the death screen said
+        // "BİLİNMİYOR" with no weapon and a distance of 0 — for a death it had
+        // witnessed perfectly well. `roundKills` is append-only for the round
+        // and each entry carries the record from `registerDamage`, so the last
+        // entry naming this actor is exactly the kill that ended their life.
+        const mine = [...match.roundKills]
+          .reverse()
+          .find((k) => k.death && k.death.victimId === game.player.id);
+        game.playerDeathRecord = mine ? mine.death : null;
+        onPlayerDeath(game);
+      }
       pushKillfeed(fx, { text: `${e.name} elendi`, team: e.team, age: 0, kind: 'death' });
       pushSound(fx, { type: 'death' });
     } else if (e.type === 'round_start') {
@@ -597,7 +611,9 @@ function onPlayerDeath(game) {
   stopPlayerWeapon(game.pc);
 
   const { match } = game;
-  const d = match.lastDeath && match.lastDeath.victimId === game.player.id ? match.lastDeath : null;
+  const record = game.playerDeathRecord || match.lastDeath;
+  const d = record && record.victimId === game.player.id ? record : null;
+  game.playerDeathRecord = null;
   const killer = d ? match.actors.find((a) => a.id === d.attackerId) : null;
   const teammates = match.actors.filter((a) => a.team === game.player.team && !a.isPlayer);
 
@@ -703,7 +719,13 @@ export function cycleSpectateTarget(game, dir) {
     if (!candidates.length) return null;
     sp.mode = 'follow';
     sp.locked = false;
-    sp.targetId = cycleSpectate(candidates, null, dir).id;
+    // Continue the cycle from where it left off, not from "nothing selected".
+    // `sp.targetId` survives the detach on purpose, and passing null here re-ran
+    // the "no current target" branch on every press: E always jumped to the
+    // first teammate and Q always jumped to the last one, so from free flight
+    // the cycle could never advance past its first step.
+    const from = candidates.some((c) => c.id === sp.targetId) ? sp.targetId : null;
+    sp.targetId = cycleSpectate(candidates, from, dir).id;
     return sp.targetId;
   }
   const candidates = spectateCandidates({

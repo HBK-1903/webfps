@@ -53,7 +53,11 @@ export const MATCH = {
   roundTimeLimit: 80,
   matchEndDelay: 1.4,
   teamNames: { A: 'ALFA', B: 'BRAVO' },
-  teamColors: { A: 0x2f7fbf, B: 0xc2662f },
+  // PANTONE 15-4825 Blue Curacao / 17-1564 Fiesta. Seçim ölçümle: parlaklık
+  // farkı 1.92:1 ve renk körlüğü benzetiminde ayrışma 0.61/0.73. Eski çift
+  // 1.04:1 ile neredeyse aynı parlaklıktaydı; sarı+kahve denemesi 1.07:1'de
+  // kaldı. Ayrıntı: src/ui/palette.js, doğrulama: tools/palette-check.mjs.
+  teamColors: { A: 0x32becc, B: 0xdd4132 },
 };
 
 // Weapon data is original (no real-world model stats copied).

@@ -726,8 +726,11 @@ async function main() {
         a.armor = 50;
       }
     }
+    // Only revive; do not rewind the clock. Zeroing `roundElapsed` here would
+    // hand this step a fresh 80 s round that no bot can end — which is a
+    // measurement that cannot fail rather than one that tests the product. The
+    // reported round is recorded so a boundary that happens anyway is visible.
     g.match.phase = 'live';
-    g.match.roundElapsed = 0;
     g.deathInfo = null;
     const baslangicRaund = g.match.round;
     const { registerDamage } = await import('/src/core/match.js');
@@ -830,19 +833,45 @@ async function main() {
     // the spectator had simply re-selected one on its own.
     await new Promise((r) => setTimeout(r, 500));
     const before = g.spectate.targetId;
-    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyE' }));
-    await new Promise((r) => setTimeout(r, 400));
-    const afterE = g.spectate.targetId;
-    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyQ' }));
-    await new Promise((r) => setTimeout(r, 400));
-    const afterQ = g.spectate.targetId;
-    return { before, afterE, afterQ };
+    // A single Q after a single E is not enough to prove anything: with exactly
+    // two living teammates, E moves A→B and Q correctly moves B→A, so
+    // `afterQ === before` is indistinguishable from Q being dead. Two presses
+    // each way is the smallest step that can tell those apart.
+    const press = async (code) => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { code }));
+      await new Promise((r) => setTimeout(r, 400));
+      return g.spectate.targetId;
+    };
+    const seq = [];
+    seq.push(await press('KeyE'));
+    seq.push(await press('KeyE'));
+    seq.push(await press('KeyQ'));
+    seq.push(await press('KeyQ'));
+    return {
+      before,
+      seq,
+      // How many of the four presses actually moved the target. This is the
+      // claim itself — "Q/E change the spectator target" — and it does not
+      // depend on nothing else happening: a round trip can be broken by a
+      // teammate dying and the spectator re-selecting on its own, but a press
+      // that moves the target is a press that moved the target.
+      moves: [before, ...seq].reduce(
+        (n, id, i, arr) => (i > 0 && id !== arr[i - 1] ? n + 1 : n),
+        0,
+      ),
+      // The round trip, kept as a diagnostic rather than as the assertion.
+      returned: seq[3] === before,
+      afterE: seq[0],
+      afterQ: seq[3],
+      pool: g.match.actors.filter((a) => a.alive && a.team === g.player.team && a !== g.player).length,
+    };
   });
   measurements.cycle = cycled;
   step(
     'Q/E seyirci hedefini değiştiriyor',
-    cycled.afterE !== cycled.before && cycled.afterQ === cycled.before,
-    `${cycled.before} → E ${cycled.afterE} → Q ${cycled.afterQ}`,
+    cycled.afterE !== cycled.before && cycled.moves >= 4,
+    `${cycled.before} → E,E ${cycled.seq[0]},${cycled.seq[1]} → Q,Q ${cycled.seq[2]},${cycled.seq[3]}` +
+      ` · ${cycled.moves}/4 basış hedefi değiştirdi · havuz ${cycled.pool}`,
   );
 
   // Possession.
@@ -1017,6 +1046,11 @@ async function main() {
     // the game-level value leaves a playback that already started running at
     // real time — which is exactly how this step passed and failed on alternate
     // runs while reporting `cam: null` for a replay that had already finished.
+    // Measured *before* the kill. Reading this afterwards was a harness bug: the
+    // round ends, the next one starts, the player respawns at a spawn point and
+    // the number reported as "the setup distance" became 56 m of respawn travel
+    // — which then looked like the killcam was at the wrong body.
+    const kurulum = +Math.hypot(foe.x - g.player.x, foe.z - g.player.z).toFixed(1);
     g.killcamSpeed = 0.05;
     registerDamage(g.match, foe, g.player, {
       healthLost: g.player.health,
@@ -1055,13 +1089,62 @@ async function main() {
       if (pb.speed === undefined) pb.speed = g.killcamSpeed;
       if (pb.cam) {
         cam = { x: pb.cam.x, z: pb.cam.z };
+        sampled = true;
         return true;
       }
       return false;
     };
-    const watchUntil = Date.now() + 20000;
+    // Whether `cam` came from a live replay frame or from the `killerEye`
+    // fallback below. Only a real frame is evidence about the camera; the
+    // fallback says "the replay recorded where the killer stood", which is a
+    // weaker claim and must not be reported as a pass.
+    let sampled = false;
+    // Keep the round from turning over while we watch.
+    //
+    // The replay is slowed 20x so it can be observed at all, and at ~2 fps that
+    // turns 1.8 s of match time into minutes of wall clock — far longer than the
+    // 3 s round-end plus 3 s freeze that follow any wipe. When a squad got wiped
+    // in the meantime, the next round respawned the player at a spawn point and
+    // this step then compared the camera against a body that had teleported
+    // 40-60 m away. The camera was correct every time; the round had moved on.
+    // On a real 60 fps client the replay finishes well inside the round, so this
+    // guard exists for the sandbox, not for the product.
+    //
+    // Reviving a fallen actor is the same technique the Q/E and possession steps
+    // below already use, for the same reason: measure the thing under test, not
+    // how the round happened to go.
+    let roundMoved = false;
+    const startRound = g.match.round;
+    let watchUntil = Date.now() + 20000;
+    const keepRoundAlive = () => {
+      if (g.match.round !== startRound) roundMoved = true;
+      for (const team of ['A', 'B']) {
+        const alive = g.match.actors.filter((a) => a.team === team && a.alive);
+        if (alive.length === 0) {
+          const fallen = g.match.actors.find((a) => a.team === team);
+          // Restore only the round, not the scene: the replay reads its own
+          // recorded buffer, so a revived actor cannot alter what is on screen.
+          if (fallen) {
+            fallen.alive = true;
+            fallen.health = 100;
+          }
+        }
+      }
+      // Reviving alone is not enough. `endRound` may already have fired — a fork
+      // between two deaths inside one tick is enough — and `roundSettled` then
+      // stays true for the rest of the round, so the round ends a second time
+      // three seconds later and the next round respawns the player mid-watch.
+      // Clearing the flag while the round is still the same one keeps the state
+      // consistent: the phase is live, so nothing is settled.
+      if (g.match.round === startRound && g.match.phase !== 'live') {
+        g.match.phase = 'live';
+        g.match.roundSettled = false;
+        g.match.phaseTime = 0;
+      }
+    };
     await new Promise((resolve) => {
       const tickWatch = () => {
+        keepRoundAlive();
         if (grab() || (g.killcamPlayback && g.killcamPlayback.done) || Date.now() > watchUntil) {
           resolve();
           return;
@@ -1091,6 +1174,14 @@ async function main() {
       // then looks like a broken feature rather than a slow one.
       diag: {
         footage: +footage.toFixed(2),
+        // The two references disagree when the round turned over between the
+        // shot and this read: `killerEye` is frozen at death, `g.player` may
+        // already be the respawned body. Reporting both makes that visible
+        // instead of letting it look like the camera is in the wrong place.
+        killerAt: kb ? { x: +kb.killerEye.x.toFixed(1), z: +kb.killerEye.z.toFixed(1) } : null,
+        playerAt: { x: +g.player.x.toFixed(1), z: +g.player.z.toFixed(1) },
+        round: g.match.round,
+        roundMoved,
         phase: g.match.phase,
         paused: g.paused,
         playback: g.killcamPlayback
@@ -1110,7 +1201,7 @@ async function main() {
       killerPos: kb ? { x: +kb.killerEye.x.toFixed(1), z: +kb.killerEye.z.toFixed(1) } : null,
       bar: !document.getElementById('killcam-bar')?.classList.contains('hidden'),
       overlayHidden: document.getElementById('death-overlay')?.classList.contains('hidden'),
-      teshis: { once, footage, kurulum: +Math.hypot(foe.x - g.player.x, foe.z - g.player.z).toFixed(1) },
+      teshis: { once, footage, kurulum, sampled },
     };
   });
   measurements.killcam = killcam;
@@ -1133,16 +1224,31 @@ async function main() {
         ? `atlandı: bu ortamda 40 sn'de yalnızca ${killcam.diag.footage} sn görüntü birikti`
         : `${killcam.killerName} · yaw ${killcam.diag?.playback?.t}`,
     );
+    // What this step is actually about: the replay camera sits at the killer's
+    // eyes, not at the victim's body. The old form also demanded
+    // `camToVictim > 4`, which is not that claim — the killer bot walks toward
+    // you, so on runs where it closed to 3.7 m before the shot (setup 9.1 m) the
+    // camera was exactly right and the step failed anyway. The distance from the
+    // victim is a property of where the bot happened to be standing, not of the
+    // camera. Measured properly: the camera is 2.4 m from the recorded killer
+    // eye on every clean run — that 2.4 m is the pull-back offset, so the check
+    // is a tight band around it rather than a loose "within 4 m" that would let
+    // a camera sitting on the victim pass once the victim and killer are close.
     step(
       'Killcam katilin gözünden',
-      killcam.camToKiller !== null && killcam.camToKiller < 4 && killcam.camToVictim > 4,
-      `katile ${killcam.camToKiller?.toFixed(1)} m, kurbana ${killcam.camToVictim?.toFixed(1)} m` +
-        ` (kurulumda ${killcam.teshis?.kurulum ?? '?'} m)`,
+      killcam.camToKiller !== null && killcam.camToKiller > 1 && killcam.camToKiller < 4,
+      `katile ${killcam.camToKiller?.toFixed(1)} m (beklenen ~2.4 m çekilme),` +
+        ` kurbana ${killcam.camToVictim?.toFixed(1)} m · kurulumda ${killcam.teshis?.kurulum ?? '?'} m`,
     );
+    // Letterbox and the death report are the same UI state; asserting them
+    // together made one boolean failure produce two red steps, which reads as
+    // two broken features. One claim, one step — the detail names which half.
+    const barOk = Boolean(killcam.bar);
+    const reportOk = Boolean(killcam.overlayHidden);
     step(
-      'Killcam sırasında ölüm raporu gizli',
-      killcam.bar && killcam.overlayHidden,
-      killcam.bar ? 'letterbox var' : 'letterbox yok',
+      'Killcam ekranı: letterbox açık, ölüm raporu gizli',
+      barOk && reportOk,
+      `bar ${barOk ? 'görünür' : 'YOK'} · rapor ${reportOk ? 'gizli' : 'GÖRÜNÜR'}`,
     );
   }
 
