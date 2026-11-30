@@ -822,6 +822,21 @@ function updateSpectate(game, dt) {
   // Free flight is skipped entirely while a replay owns the camera, even if an
   // earlier tick already flipped the mode.
   if (sp.mode === 'free' && !(game.killcamPlayback && !game.killcamPlayback.done)) {
+    // A free camera with no position throws on the next line (`sp.cam.yaw`), and
+    // an exception inside the tick stops the render loop -- every later frame,
+    // every HUD update and every spectate/possession step fails with messages
+    // that name something else entirely. It is reachable: the killcam hand-off
+    // clears `sp.cam`, and `mode` can already be 'free' by then. The invariants
+    // are cheap, so they are enforced rather than assumed.
+    if (!sp.cam) {
+      sp.cam = {
+        x: game.player.x,
+        y: eyePoint(game.player).y + 0.4,
+        z: game.player.z,
+        yaw: sp.yaw || 0,
+        pitch: sp.pitch || 0,
+      };
+    }
     const step = freeCameraStep(sp.cam, game.input, dt);
     const clamped = clampCamera(step.x, step.y, step.z, spectateBoundsFor(game.map));
     sp.cam = { ...sp.cam, x: clamped.x, y: clamped.y, z: clamped.z };

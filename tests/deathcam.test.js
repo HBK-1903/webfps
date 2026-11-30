@@ -669,3 +669,60 @@ test('holding a movement key does not cancel the killcam', () => {
   assert.notEqual(game.spectate.mode, 'free', 'hareket tuşu killcam iptal etti');
   assert.ok(game.spectate.cam, 'killcam kamerası kurulmadı');
 });
+
+test('free flight survives a missing camera after the killcam hands over', () => {
+  // The arena runs hit `Cannot read properties of null (reading 'yaw')` roughly
+  // one run in three. The frame that throws is `freeCameraStep` reading
+  // `camera.yaw` (src/core/deathcam.js:248) with a null camera. It kills the
+  // render loop, so the two checks *after* it failed with unrelated messages.
+  //
+  // The sequence, all inside one tick of `updateSpectate`:
+  //   1. `mode` is already `'free'` -- `enterSpectate` detaches to a free camera
+  //      when there is no living teammate left to follow;
+  //   2. the killcam reaches its last frame and hands the camera over by
+  //      setting `sp.cam = null`, so the first spectate frame does not jump;
+  //   3. execution leaves the killcam branch, `mode` is still `'free'`, and the
+  //      free-flight branch reads `sp.cam.yaw`.
+  //
+  // Reproducing it needs usable footage (`killcamUsable` wants at least half of
+  // `killcam.seconds`), which is why the earlier attempts at this test never
+  // reached the throwing branch: without footage the replay never starts.
+  const game = createGame({ difficulty: 'normal', seed: 91 });
+  game.match.phase = 'live';
+  game.match.phaseTime = 0;
+  game.paused = false;
+  for (let i = 0; i < 150; i++) updateGame(game, 1 / 60);
+
+  const foe = game.match.actors.find((a) => a.team !== game.player.team);
+  foe.x = game.player.x + 8;
+  foe.z = game.player.z;
+  registerDamage(game.match, foe, game.player, { healthLost: 999, killed: true });
+  updateGame(game, 1 / 60);
+
+  const sp = game.spectate;
+  const kb = game.killcamPlayback;
+  assert.equal(game.player.alive, false);
+  assert.ok(kb && !kb.done, 'the killcam needs footage to replay');
+
+  // Nobody left to follow, and the replay is one tick from its last frame.
+  sp.mode = 'free';
+  sp.targetId = null;
+  kb.t = kb.end - 1e-6;
+
+  assert.doesNotThrow(
+    () => updateGame(game, 1 / 60),
+    'the killcam hand-off must not leave free flight with a null camera',
+  );
+  assert.equal(kb.done, true, 'the replay should have reached its last frame');
+  assert.ok(sp.cam, 'the hand-off must hand over a camera, not null');
+  assert.ok(Number.isFinite(sp.cam.yaw), 'the free camera needs a finite yaw');
+
+  // And it keeps flying afterwards rather than throwing on the next tick.
+  sp.cam = null;
+  game.input.forward = 1;
+  assert.doesNotThrow(() => {
+    for (let i = 0; i < 10; i++) updateGame(game, 1 / 60);
+  }, 'free flight must recover a camera it lost');
+  assert.ok(sp.cam && Number.isFinite(sp.cam.yaw));
+});
+

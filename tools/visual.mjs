@@ -769,6 +769,11 @@ async function main() {
       damageBeforeKill,
       // Visibility into whether a round boundary was crossed while measuring.
       raund: `${baslangicRaund}→${g.match.round}`,
+      teshisOlum: g.match.lastDeath
+        ? { silah: g.match.lastDeath.weapon, mesafe: +g.match.lastDeath.distance.toFixed(1),
+            kurban: g.match.lastDeath.victimId, oyuncu: g.player.id,
+            bilgiVar: Boolean(g.deathInfo?.killer?.weapon) }
+        : null,
       headshot: !document.getElementById('death-headshot')?.classList.contains('hidden'),
       spectateMode: g.spectate.mode,
       spectateId: g.spectate.targetId,
@@ -784,7 +789,7 @@ async function main() {
     step(
       'Ölüm raporu silah ve mesafe gösteriyor',
       /·/.test(death.detail),
-      death.detail || '(boş)',
+      `${death.detail || '(boş)'} · ${JSON.stringify(death.teshisOlum)}`,
     );
     // Expect whatever the round counter held at the kill, which is at least the
     // pinned value: a stray bot shot landing in between adds to it legitimately.
@@ -819,6 +824,11 @@ async function main() {
         a.health = 100;
       }
     }
+    // Settle the target *after* reviving. `enterSpectate` can pick a different
+    // teammate the moment the pool changes, so reading `targetId` before that
+    // settled measured a moving baseline: E looked like it moved the target when
+    // the spectator had simply re-selected one on its own.
+    await new Promise((r) => setTimeout(r, 500));
     const before = g.spectate.targetId;
     window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyE' }));
     await new Promise((r) => setTimeout(r, 400));
@@ -965,6 +975,13 @@ async function main() {
           `canlı ${g.match.actors.filter((a) => a.alive).length})`,
       };
     }
+    // Put the killer eight metres away in the open. Measured, not assumed: at
+    // 8 m on the facility the camera lands 2.4 m behind the killer's eye, and
+    // this step asserts the camera is nearer the killer than the victim. When
+    // the arena put a wall between the two, the camera fell back to the killer's
+    // own head and the victim was 2.3 m away -- which looked like the replay
+    // being wrong and was the test choosing a bad spot. Keep the offset, and
+    // report the real separation so a bad spot is visible instead of confusing.
     foe.x = g.player.x + 8;
     foe.z = g.player.z - 4;
     const killDurum = () => ({
@@ -1093,7 +1110,7 @@ async function main() {
       killerPos: kb ? { x: +kb.killerEye.x.toFixed(1), z: +kb.killerEye.z.toFixed(1) } : null,
       bar: !document.getElementById('killcam-bar')?.classList.contains('hidden'),
       overlayHidden: document.getElementById('death-overlay')?.classList.contains('hidden'),
-      teshis: { once, footage },
+      teshis: { once, footage, kurulum: +Math.hypot(foe.x - g.player.x, foe.z - g.player.z).toFixed(1) },
     };
   });
   measurements.killcam = killcam;
@@ -1119,7 +1136,8 @@ async function main() {
     step(
       'Killcam katilin gözünden',
       killcam.camToKiller !== null && killcam.camToKiller < 4 && killcam.camToVictim > 4,
-      `katile ${killcam.camToKiller?.toFixed(1)} m, kurbana ${killcam.camToVictim?.toFixed(1)} m`,
+      `katile ${killcam.camToKiller?.toFixed(1)} m, kurbana ${killcam.camToVictim?.toFixed(1)} m` +
+        ` (kurulumda ${killcam.teshis?.kurulum ?? '?'} m)`,
     );
     step(
       'Killcam sırasında ölüm raporu gizli',
