@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createWeaponState, createLoadout, tryShoot, updateWeapon, startReload, switchWeapon, activeWeapon, canFire, ammoInfo, releaseTrigger } from '../src/core/weapon.js';
+import { createWeaponState, createLoadout, tryShoot, updateWeapon, startReload, switchWeapon, activeWeapon, canFire, ammoInfo, releaseTrigger, cycleWeapon } from '../src/core/weapon.js';
 import { WEAPONS } from '../src/core/config.js';
 
 function fire(w, opts = {}) {
@@ -127,4 +127,72 @@ test('ammo info for HUD reflects state', () => {
   assert.equal(info.magSize, WEAPONS.rifle.magSize);
   assert.equal(info.name, WEAPONS.rifle.shortName);
   assert.equal(info.reloading, false);
+});
+
+// --- the third weapon -------------------------------------------------------
+
+test('the SMG fills the gap the other two leave, and loses outside it', () => {
+  // Before it existed the loadout was 330 rpm / 24 damage against 600 rpm / 26,
+  // with nothing built for the 8-15 m band where most corridor fights happen.
+  const pistol = WEAPONS.pistol;
+  const rifle = WEAPONS.rifle;
+  const smg = WEAPONS.smg;
+  assert.ok(smg, 'the SMG must exist');
+
+  // Rounds per minute: fastest of the three, which is its whole identity.
+  assert.ok(smg.rpm > rifle.rpm && rifle.rpm > pistol.rpm, 'fire rates must be ordered');
+
+  // Time to kill inside its band must beat the rifle; outside it, lose.
+  const ttk = (w, dist) => {
+    let dmg = w.damage;
+    if (dist > w.range * w.falloffStart) {
+      const t = Math.min(1, (dist - w.range * w.falloffStart) / (w.range * (1 - w.falloffStart)));
+      dmg = w.damage * (1 + (w.falloffFactor - 1) * t);
+    }
+    const shots = Math.ceil(100 / dmg); // a full-health body
+    return ((shots - 1) * 60) / w.rpm;
+  };
+  assert.ok(ttk(smg, 10) < ttk(rifle, 10), `SMG must win at 10 m (${ttk(smg, 10).toFixed(3)} vs ${ttk(rifle, 10).toFixed(3)})`);
+  assert.ok(ttk(smg, 40) > ttk(rifle, 40), `SMG must lose at 40 m (${ttk(smg, 40).toFixed(3)} vs ${ttk(rifle, 40).toFixed(3)})`);
+
+  // And it must not simply be better: shorter reach, smaller magazine.
+  assert.ok(smg.range < rifle.range, 'the SMG must not out-range the rifle');
+  assert.ok(smg.magSize < rifle.magSize, 'the SMG must pay for its fire rate with a smaller magazine');
+});
+
+test('the loadout covers every weapon and the slot order is data-driven', () => {
+  const loadout = createLoadout();
+  const ids = Object.keys(WEAPONS);
+  assert.equal(Object.keys(loadout.slots).length, ids.length, 'every weapon must have a slot');
+  for (const id of ids) {
+    assert.ok(loadout.slots[id], `${id} has no slot`);
+    assert.equal(loadout.slots[id].id, id);
+    assert.equal(loadout.slots[id].mag, WEAPONS[id].magSize, `${id} did not start full`);
+  }
+  // Slot numbers must be unique and contiguous: the number keys are derived.
+  const slots = ids.map((id) => WEAPONS[id].slot).sort((a, b) => a - b);
+  assert.deepEqual(slots, slots.map((_, i) => i + 1), 'weapon slots must be 1..n');
+});
+
+test('cycling the wheel wraps through every weapon and skips the one in hand', () => {
+  const loadout = createLoadout();
+  loadout.current = 'pistol';
+  const seen = [];
+  for (let i = 0; i < Object.keys(WEAPONS).length; i++) {
+    seen.push(cycleWeapon(loadout, 1));
+  }
+  assert.equal(new Set(seen.filter(Boolean)).size, Object.keys(WEAPONS).length,
+    `cycling did not visit every weapon: ${seen.join(', ')}`);
+  assert.ok(!seen.slice(0, -1).includes(loadout.current), 'cycling must move on each time');
+});
+
+test('an unknown weapon id falls back instead of crashing the viewmodel', async () => {
+  const { createViewModel, setViewModelWeapon, applyPose } = await import('../src/render/viewmodel.js');
+  const { PerspectiveCamera } = await import('three');
+  const camera = new PerspectiveCamera(78, 16 / 9, 0.01, 5);
+  const vm = createViewModel(camera);
+  const before = vm.current;
+  setViewModelWeapon(vm, 'not-a-weapon');
+  assert.equal(vm.current, before, 'an unknown id must leave the weapon in hand alone');
+  applyPose(vm, { speedFactor: 0, adsBlend: 1, dt: 1 / 60, sprinting: false });
 });

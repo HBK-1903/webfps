@@ -22,6 +22,7 @@ import {
   setInput,
   playerReloadNow,
   playerSwitchTo,
+  cycleWeapon,
   pressOrBuffer,
   playerToggleAds,
   drainSounds,
@@ -942,6 +943,13 @@ function bindInput(canvas) {
           return true;
         });
         break;
+      case 'Digit3':
+        pressOrBuffer(app.game, 'switch', () => {
+          if (!playerSwitchTo(app.game, 'smg')) return false;
+          app.audio.play('switch');
+          return true;
+        });
+        break;
       default:
         break;
     }
@@ -1021,6 +1029,7 @@ function bindInput(canvas) {
     if (!isPointerLocked()) return;
     addLookInput(app.game, e.movementX || 0, e.movementY || 0, app.settings.sensitivity, {
       adsSensitivity: app.settings.adsSensitivity,
+      baseFov: app.settings.fov,
       invertY: app.settings.invertY,
     });
     addSway(app.viewmodel, e.movementX || 0, e.movementY || 0);
@@ -1031,8 +1040,10 @@ function bindInput(canvas) {
     (e) => {
       if (app.state !== 'playing' || !app.game) return;
       e.preventDefault();
-      const next = app.game.player.loadout.current === 'rifle' ? 'pistol' : 'rifle';
-      if (playerSwitchTo(app.game, next)) app.audio.play('switch');
+      // Wheel walks the slot order instead of toggling a hardcoded pair, so a
+      // third weapon needed no change here.
+      const next = cycleWeapon(app.game.player.loadout, e.deltaY > 0 ? 1 : -1);
+      if (next) app.audio.play('switch');
     },
     { passive: false },
   );
@@ -1106,6 +1117,14 @@ function showToast(text, ms = 1800) {
   toastTimer = ms / 1000;
 }
 
+/**
+ * Which audio sample each weapon fires. The weapon definitions already carry a
+ * `fireSound` field, but it is the *world* sound of the weapon; the player's own
+ * shot has a different mix (near, no attenuation). Kept as a table so adding a
+ * weapon does not need another ternary in the mixer.
+ */
+const SHOT_SOUND = { pistol: 'shot_pistol', rifle: 'shot_rifle', smg: 'shot_smg' };
+
 // ---------------------------------------------------------------- loop ---
 let lastTime = performance.now();
 let fpsAccum = 0;
@@ -1163,7 +1182,7 @@ function afterGameUpdate(dt) {
           if (d > 6) {
             app.audio.play('tail', { distance: d, pan: place.pan });
           } else {
-            app.audio.play(s.weapon === 'pistol' ? 'shot_pistol' : 'shot_rifle', { distance: d, pan: place.pan });
+            app.audio.play(s.weapon === 'pistol' ? 'shot_pistol' : s.weapon === 'smg' ? 'shot_smg' : 'shot_rifle', { distance: d, pan: place.pan });
           }
         }
         break;
@@ -1210,7 +1229,7 @@ function afterGameUpdate(dt) {
   if (game.stats.shots > app.lastShots) {
     app.lastShots = game.stats.shots;
     triggerMuzzleFlash(app.viewmodel);
-    app.audio.play(game.player.loadout.current === 'pistol' ? 'shot_pistol' : 'shot_rifle');
+    app.audio.play(SHOT_SOUND[game.player.loadout.current] || 'shot_rifle');
     if (game.fx.hitmarkerKill) app.audio.play('kill');
   }
   setReloadVisual(app.viewmodel, snap.reloadProgress);

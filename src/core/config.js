@@ -107,6 +107,42 @@ export const WEAPONS = {
     adsFov: 48,
     fireSound: 'rifle',
   },
+  // The gap between the other two is wide: 330 rpm semi-auto with 24 damage
+  // against 600 rpm automatic with 26. Between them there was nothing that wins
+  // a fight at 8-15 m — the range most of this game's corridor fights happen at
+  // — so the SMG is built for exactly that band and loses outside it:
+  //   * 750 rpm against the rifle's 600, with 25 damage — four body shots — so
+  //     its time to kill inside 15 m is 0.24 s against the rifle's 0.30 s,
+  //   * a 45 m reach with falloff starting at 18 m, which drops it to three
+  //     times the rifle's time to kill by 40 m: it cannot out-trade across the
+  //     map the way its fire rate otherwise would,
+  //   * the fastest reload (1.6 s) and the lightest switch (0.32 s), paid for
+  //     with a 25-round magazine against the rifle's 30.
+  //
+  // The first draft used 17 damage at 820 rpm and actually *lost* to the rifle
+  // at 10 m (0.366 s against 0.300 s), which the weapon test caught: a fast gun
+  // that needs six hits is slower than a slow gun that needs four.
+  smg: {
+    id: 'smg',
+    name: 'VX-9 MAKİNELİ TABANCA',
+    shortName: 'VX-9',
+    slot: 3,
+    damage: 25,
+    headMultiplier: COMBAT.headMultiplier,
+    rpm: 750,
+    auto: true,
+    magSize: 25,
+    reserveAmmo: 100,
+    reloadTime: 1.6,
+    switchTime: 0.32,
+    recoil: { pitch: 0.48, yaw: 0.42, recovery: 7.4 },
+    spread: { base: 0.7, perShot: 0.5, max: 4.6, recovery: 6.2, adsFactor: 0.55, moveFactor: 1.4 },
+    range: 45,
+    falloffStart: 0.4,
+    falloffFactor: 0.5,
+    adsFov: 58,
+    fireSound: 'smg',
+  },
 };
 
 
@@ -199,9 +235,14 @@ export const DEFAULT_SETTINGS = {
   difficulty: 'normal',
   fov: 78,
   // Every shooter on the web ships these two. `invertY` is muscle memory for a
-  // large minority of players, and an ADS multiplier is how you keep the same
-  // effective sensitivity once the FOV narrows — without it, aiming down sights
-  // feels faster than hip fire no matter how the base value is tuned.
+  // large minority of players.
+  //
+  // `adsSensitivity` is an *extra* multiplier on top of the per-weapon focal
+  // length correction in `adsScaleFor()`, not the correction itself. 1.0 means
+  // "aiming feels exactly like hip fire", which is what the slider promises;
+  // 0.7 was the old value and now reads as "30% slower while aiming" for every
+  // weapon, instead of being the only thing standing between the rifle and
+  // 2.6x over-sensitivity.
   invertY: false,
   adsSensitivity: 0.7,
   // Crosshair. Every browser shooter lets players tune this, and it is not

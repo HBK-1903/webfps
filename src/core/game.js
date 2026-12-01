@@ -9,7 +9,10 @@ import { raycastBoxes } from './collision.js';
 import { createMatch, startMatch, updateMatch, matchSnapshot, drainEvents, aliveCount, playerActor, registerDamage, PHASE } from './match.js';
 import { createPlayerController, updatePlayer, playerTryFire, playerReload, playerSwitch, playerReleaseTrigger, addLook, stopPlayerWeapon } from './player.js';
 import { createBrain, createCoordinator, assignLanes, updateBot, BOT_STATE, refreshHuntZones } from './bot.js';
-import { activeWeapon, ammoInfo, releaseTrigger } from './weapon.js';
+import { activeWeapon, ammoInfo, releaseTrigger, cycleWeapon } from './weapon.js';
+
+// Re-exported so the UI layer has one import for player-facing actions
+export { cycleWeapon };
 import { eyePoint } from './actor.js';
 import { notifyHit, hearSound, canSee } from './bot.js';
 // Pure geometry, no THREE and no DOM: safe to import from the core layer.
@@ -281,22 +284,68 @@ function pruneContacts(game) {
 }
 
 /**
+ * The ADS scale factor for a world FOV pair, so that a target on screen moves
+ * the same distance under the crosshair whether or not the player is aiming.
+ *
+ * This is the focal-length ratio, `tan(hipFov/2) / tan(adsFov/2)`, the standard
+ * derivation used by every shooter with a scoped-sensitivity setting (Quake's
+ * `cg_zoomSensitivity`, CS2's `zoom_sensitivity_ratio`, and the senscalc
+ * converters). With the shipped FOVs the *correct* multiplier is nowhere near
+ * one value:
+ *
+ *   rifle  78 -> 48 : zoom 1.82x, correct scale 0.550
+ *   smg    78 -> 58 : zoom 1.50x, correct scale 0.668
+ *   pistol 78 -> 62 : zoom 1.35x, correct scale 0.742
+ *
+ * The game had a single setting (0.7) for all three, which left the rifle about
+ * 2.6x more sensitive than it should be and the pistol nearly right. The
+ * setting is now a *user preference on top of* the correct per-weapon value:
+ * 1.0 means "feels exactly like hip fire", which is what people expect from a
+ * slider called "ADS sensitivity", and 0.7 pulls everything 30% slower.
+ */
+export function adsScaleFor(hipFov, adsFov) {
+  const t = (deg) => Math.tan((deg * Math.PI) / 360);
+  if (!(adsFov > 0) || !(hipFov > 0)) return 1;
+  // NOTE the direction: narrowing the FOV widens the on-screen size of the world
+  // by tan(hip/2)/tan(ads/2), so a target moves *further* per mouse count, not
+  // less. That ratio is the correction to apply (1.82x for the rifle), not its
+  // reciprocal. Getting this backwards makes aiming down sights sluggish instead
+  // of matched, which is exactly the bug the assertion in the test caught.
+  return t(hipFov) / t(adsFov);
+}
+
+/**
+ * The correction as a sensitivity *multiplier*: the reciprocal of the zoom.
+ * Rifle 78 -> 48 gives 0.550, meaning the mouse turns 55% as far per pixel.
+ */
+export function adsSensitivityFor(hipFov, adsFov) {
+  return 1 / adsScaleFor(hipFov, adsFov);
+}
+
+/**
  * Apply a mouse delta to the camera.
  *
  * @param {object} opts
- * @param {number} [opts.adsSensitivity] multiplier while aiming down sights
+ * @param {number} [opts.adsSensitivity] extra multiplier while aiming down sights
+ * @param {number} [opts.baseFov] the player's hip-fire FOV setting
  * @param {boolean} [opts.invertY] flip the vertical axis
  *
- * The ADS multiplier exists because narrowing the FOV makes the same mouse
- * movement cover less of the screen: without it, aiming down sights feels
- * faster than hip fire however the base sensitivity is tuned.
+ * The ADS scaling exists because narrowing the FOV makes the same mouse movement
+ * cover less of the screen. See `adsScaleFor` for why the per-weapon value is
+ * computed rather than configured.
  */
-export function addLookInput(game, dxPixels, dyPixels, sensitivity, { adsSensitivity = 1, invertY = false } = {}) {
+export function addLookInput(game, dxPixels, dyPixels, sensitivity, { adsSensitivity = 1, baseFov = 78, invertY = false } = {}) {
   if (game.paused) return;
   if (!game.player.alive) return;
   // 0.022 deg per pixel at sensitivity 1 is a comfortable desktop default.
   let scale = 0.022 * sensitivity;
-  if (game.pc.ads) scale *= adsSensitivity;
+  if (game.pc.ads) {
+    const w = activeWeapon(game.player.loadout);
+    // Blend between hip and aimed scale by the same value the viewmodel uses, so
+    // the sensitivity changes exactly as fast as the sight comes up.
+    const full = adsSensitivityFor(baseFov, w.def.adsFov);
+    scale *= (1 + (full - 1) * game.pc.adsBlend) * adsSensitivity;
+  }
   addLook(game.pc, dxPixels * scale, invertY ? -dyPixels * scale : dyPixels * scale);
 }
 

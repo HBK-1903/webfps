@@ -271,6 +271,22 @@ export function createAudio() {
     if (near) noiseThrough(out, { duration: 0.42, gain: 0.13 * gain, freq: 420, to: 120, type: 'lowpass', q: 0.5, deg: 0.5 });
   }
 
+  /**
+   * The SMG: a carbine crack with a shorter, tighter body than the rifle.
+   *
+   * At 820 rpm these fire 73 ms apart, so the tail has to be shorter than the
+   * rifle's 0.42 s or consecutive shots smear into one noise. The band-pass sits
+   * higher than the rifle's to read as the smaller round it is.
+   */
+  function smg(out, { gain, near }) {
+    const v = jit(1, 0.12);
+    noiseThrough(out, { duration: 0.035, gain: 0.36 * gain * v, freq: jit(3400, 0.15), type: 'highpass', q: 0.5, attack: 0.001 });
+    noiseThrough(out, { duration: 0.075, gain: 0.4 * gain, freq: jit(1150, 0.12), to: 260, type: 'bandpass', q: 1.0 });
+    thump(out, { freq: jit(190, 0.1), to: 60, duration: 0.1, gain: 0.3 * gain, type: 'triangle' });
+    metal(out, { base: jit(2600, 0.1), gain: 0.06 * gain, duration: 0.04, delay: 0.01 });
+    if (near) noiseThrough(out, { duration: 0.2, gain: 0.09 * gain, freq: 560, to: 180, type: 'lowpass', q: 0.5, deg: 0.5 });
+  }
+
   function pistol(out, { gain, near }) {
     const v = jit(1, 0.12);
     noiseThrough(out, { duration: 0.03, gain: 0.46 * gain * v, freq: jit(7800, 0.15), type: 'highpass', q: 0.5, attack: 0.001 });
@@ -359,6 +375,7 @@ export function createAudio() {
       switch (name) {
         case 'shot_rifle':
         case 'shot_pistol':
+        case 'shot_smg':
           // Close enough to be a threat: play the whole stack. Further away the
           // crack and the action are gone, and `tail` takes over.
           if (distance > 6) {
@@ -366,6 +383,8 @@ export function createAudio() {
             thump(out, { freq: 110, to: 45, duration: 0.22, gain: 0.18 * atten, type: 'sine' });
           } else if (name === 'shot_rifle') {
             rifle(out, { gain: atten, near: true });
+          } else if (name === 'shot_smg') {
+            smg(out, { gain: atten, near: true });
           } else {
             pistol(out, { gain: atten, near: true });
           }

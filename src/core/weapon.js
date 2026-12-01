@@ -44,14 +44,34 @@ function resetWeapon(state, weaponId) {
   state.burstLeft = 0;
 }
 
+/**
+ * Slot order, lowest first. Derived from `slot` on each weapon definition so a
+ * new weapon only has to declare where it belongs — the loadout, the number-key
+ * bindings and the mouse wheel all read this instead of naming weapons.
+ */
+export const SLOT_ORDER = Object.values(WEAPONS)
+  .sort((a, b) => a.slot - b.slot)
+  .map((w) => w.id);
+
 export function createLoadout() {
-  return { current: 'rifle', slots: { pistol: createWeaponState('pistol'), rifle: createWeaponState('rifle') } };
+  const slots = {};
+  for (const id of SLOT_ORDER) slots[id] = createWeaponState(id);
+  return { current: 'rifle', slots };
 }
 
 export function resetLoadout(loadout) {
-  resetWeapon(loadout.slots.pistol, 'pistol');
-  resetWeapon(loadout.slots.rifle, 'rifle');
+  for (const id of SLOT_ORDER) resetWeapon(loadout.slots[id], id);
   loadout.current = 'rifle';
+}
+
+/**
+ * Next/previous weapon in slot order, wrapping. Used by the mouse wheel and by
+ * Q-style cycling; the number keys still select a slot directly.
+ */
+export function cycleWeapon(loadout, dir = 1) {
+  const i = SLOT_ORDER.indexOf(loadout.current);
+  const next = SLOT_ORDER[(i + dir + SLOT_ORDER.length) % SLOT_ORDER.length];
+  return switchWeapon(loadout, next) ? next : null;
 }
 
 export function activeWeapon(loadout) {
