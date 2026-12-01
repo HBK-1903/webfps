@@ -302,14 +302,23 @@ function buildWorld(scene, q, map) {
   group.add(grid);
 
   // Team-tinted spawn pads make the two sides instantly readable.
+  //
+  // Sized and placed from the spawn row, not from constants: the pad used to be
+  // a fixed 11x20 plane at x = +-26, which on the arena (spawns at +-23.5, floor
+  // to +-29) hung 3.5 m over the edge and bled onto the boundary wall, while on
+  // the facility (spawns at +-27.5) it stopped short of the row it represents.
   for (const team of ['A', 'B']) {
+    const row = map.spawns[team];
+    const cx = row.reduce((sum, s) => sum + s.x, 0) / row.length;
+    const zs = row.map((s) => s.z);
+    const zSpan = Math.max(...zs) - Math.min(...zs);
     const color = MATCH.teamColors[team];
     const pad = new THREE.Mesh(
-      new THREE.PlaneGeometry(11, 20),
+      new THREE.PlaneGeometry(9, zSpan + 9),
       new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.1 }),
     );
     pad.rotation.x = -Math.PI / 2;
-    pad.position.set(team === 'A' ? -26 : 26, 0.012, 0);
+    pad.position.set(cx, 0.012, (Math.max(...zs) + Math.min(...zs)) / 2);
     group.add(pad);
   }
 
@@ -324,10 +333,18 @@ function buildWorld(scene, q, map) {
   // The colours are deliberately low-chroma and low-contrast against the deck.
   // A bright stripe would become the most interesting thing on screen and pull
   // the eye away from the crosshair, which is the opposite of the goal.
+  // Lane positions come from each map's own routes. The z values used to be
+  // constants tuned on the facility (-13.5 / 0 / +13.5); the arena's north and
+  // south runs are at +-18, so its stripes sat in empty floor between the lanes
+  // they were meant to mark.
+  const laneZ = (lane) => {
+    const pts = map.routes.A[lane];
+    return pts.reduce((sum, p) => sum + p.z, 0) / pts.length;
+  };
   const LANE_STRIPS = [
-    { z: -13.5, color: LANE.north }, // north — warm
-    { z: 0, color: LANE.mid }, // mid — brass/olive
-    { z: 13.5, color: LANE.south }, // south — cool
+    { z: laneZ('north'), color: LANE.north }, // north — warm
+    { z: laneZ('mid'), color: LANE.mid }, // mid — brass/olive
+    { z: laneZ('south'), color: LANE.south }, // south — cool
   ];
   for (const strip of LANE_STRIPS) {
     const lane = new THREE.Mesh(
@@ -356,6 +373,7 @@ function buildWorld(scene, q, map) {
   // geometry per box because sizes differ; box count is small (~40).
   const boxMeshes = [];
   const geoCache = new Map();
+  const skirtMaterial = new THREE.MeshLambertMaterial({ color: 0x1b2a33 });
   for (const b of map.boxes) {
     const key = `${b.w}|${b.h}|${b.d}`;
     let geo = geoCache.get(key);
@@ -375,6 +393,22 @@ function buildWorld(scene, q, map) {
     mesh.userData.kind = b.kind;
     group.add(mesh);
     boxMeshes.push(mesh);
+
+    // A darker skirt at the base of every box.
+    //
+    // Every surface is lit by the same hemisphere fill and the same key, so two
+    // boxes of the same kind are indistinguishable from two boxes of different
+    // kinds except by outline, and a box that meets the floor does so with no
+    // contact shadow at all (shadows are off at medium). The measured result was
+    // a frame where cover read as flat cut-outs pasted on the deck. The skirt is
+    // the same geometry, scaled and shifted, so it costs no memory; it gives
+    // every piece of cover a base, which is what makes its height legible.
+    const skirt = new THREE.Mesh(geo, skirtMaterial);
+    skirt.scale.set(1.06, Math.min(0.3 / b.h, 0.5), 1.06);
+    skirt.position.set(b.x, b.y - b.h / 2 + (b.h * skirt.scale.y) / 2, b.z);
+    skirt.receiveShadow = q.shadows;
+    group.add(skirt);
+    boxMeshes.push(skirt);
   }
 
   // ── Accent lighting ───────────────────────────────────────────────────
@@ -401,9 +435,17 @@ function buildWorld(scene, q, map) {
   }
 
   // Bright edging on the centre landmark for orientation.
+  //
+  // Only if the map actually has a tower. This used to be unconditional at
+  // y = 9.25, which is the facility's tower height -- on the arena, whose centre
+  // landmark is 1.8 m tall and has no tower at all, a cyan ring floated in empty
+  // sky 7.5 m above nothing.
   const trimMat = new THREE.MeshBasicMaterial({ color: 0x32becc, transparent: true, opacity: 0.55 });
-  const trim = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.12, 1.3), trimMat);
-  trim.position.set(0, 9.25, 0);
+  const tower = map.boxes.find((b) => b.kind === 'tower');
+  const trim = tower
+    ? new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.12, 1.3), trimMat)
+    : new THREE.Object3D();
+  if (tower) trim.position.set(tower.x, tower.y + tower.h / 2 + 0.05, tower.z);
   group.add(trim);
   const beacon = new THREE.Mesh(
     new THREE.CylinderGeometry(1.9, 1.9, 0.06, 12),
@@ -412,8 +454,41 @@ function buildWorld(scene, q, map) {
   beacon.position.set(0, 0.02, 0);
   group.add(beacon);
 
+  buildLaneMarks(group, map, q);
+
   scene.add(group);
   return { group, floor, boxMeshes, trim };
+}
+
+/**
+ * Decor, not geometry: thin painted bars across each lane at a few points along
+ * it, so a corridor has a sense of distance instead of reading as a solid fill.
+ *
+ * Every bar comes from the map's own route waypoints and is placed on the lane's
+ * *centre line*, so the pattern is identical for both teams by construction --
+ * a hand-placed set would break the 180 degree symmetry the balance tests guard,
+ * and asymmetric decoration is how a map starts to feel unfair without measuring
+ * unfair. Worth the draw call only at high quality; they never collide and are
+ * drawn under the actors.
+ */
+function buildLaneMarks(group, map, quality) {
+  if (!quality || quality.pixelRatio < 1) return;
+  const mat = new THREE.MeshBasicMaterial({ color: 0x32becc, transparent: true, opacity: 0.3 });
+  for (const lane of ['north', 'mid', 'south']) {
+    const pts = map.routes.A[lane];
+    // Skip the first two waypoints: they sit inside the spawn approach, where a
+    // painted bar reads as a wall decal rather than as lane progress.
+    for (let i = 2; i < pts.length; i += 2) {
+      const bar = new THREE.Mesh(new THREE.PlaneGeometry(0.42, 3.4), mat);
+      bar.rotation.x = -Math.PI / 2;
+      bar.position.set(pts[i].x, 0.016, pts[i].z);
+      group.add(bar);
+      // The rotated twin, so the marks are symmetric even at odd indices.
+      const twin = bar.clone();
+      twin.position.set(-pts[i].x, 0.016, -pts[i].z);
+      group.add(twin);
+    }
+  }
 }
 
 /** Resize handling that also keeps the HUD aspect independent. */

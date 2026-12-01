@@ -10,7 +10,7 @@
     "test": "node --test \"tests/**/*.test.js\"",
     "check": "npm run lint && node tools/palette-check.mjs",
     "check:ai": "node --test tests/ai.test.js tests/aim.test.js",
-    "check:map": "node --test tests/maps.test.js tests/nav.test.js",
+    "check:map": "node tools/map-audit.mjs && node --test tests/maps.test.js tests/nav.test.js",
     "check:feel": "node --test tests/weapons.test.js tests/aim.test.js tests/render-math.test.js tests/damage.test.js",
     "check:ui": "node --test tests/ui.test.js tests/crosshair.test.js tests/tacticalmap.test.js",
     "check:fast": "npm run check && node --test tests/ai.test.js tests/aim.test.js tests/weapons.test.js tests/damage.test.js tests/nav.test.js tests/match.test.js tests/integration.test.js",

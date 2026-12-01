@@ -156,6 +156,43 @@ test('the cover set of each map is symmetric and non-empty', () => {
   }
 });
 
+test('no cover point claims a face that points into a wall', () => {
+  // A cover point is a promise: "stand here and the threat along this normal
+  // cannot see you". Twice in these two maps the promise was empty -- the point
+  // was wedged against a wall, so its face normal pointed *into* the wall, and
+  // the occlusion test passed only because the intervening geometry was that
+  // same wall. Bots then held positions covered against a direction nobody could
+  // approach from, while the real approach saw them. 60 of 228 points were like
+  // that before the probe was given this check.
+  for (const map of MAPS) {
+    const points = buildCoverPoints(map.aabbs, map.bounds);
+    const bogus = points.filter((p) => {
+      const px = p.x + p.faceX * 5;
+      const pz = p.z + p.faceZ * 5;
+      return map.aabbs.some((b) => px > b.minX && px < b.maxX && pz > b.minZ && pz < b.maxZ);
+    });
+    assert.equal(bogus.length, 0, `${map.id}: ${bogus.length} cover faces point into a box`);
+  }
+});
+
+test('every map offers cover in all three lanes', () => {
+  // The arena's middle band held zero cover points while each outer lane held
+  // 36: the mid route was a straight run at the centre block with nothing to
+  // crouch behind. Cover that exists only on the flanks is not a map with three
+  // lanes, it is a map with two.
+  for (const map of MAPS) {
+    const points = buildCoverPoints(map.aabbs, map.bounds);
+    const bands = { north: 0, mid: 0, south: 0 };
+    for (const p of points) {
+      const key = p.z < -6 ? 'north' : p.z > 6 ? 'south' : 'mid';
+      bands[key]++;
+    }
+    for (const [lane, n] of Object.entries(bands)) {
+      assert.ok(n >= 8, `${map.id}: only ${n} cover points in the ${lane} lane`);
+    }
+  }
+});
+
 test('the nav grid is cached per map, not shared between them', () => {
   // One slot would hand the arena's grid to a facility match after a map change,
   // and the only symptom would be bots walking into walls that are not there.

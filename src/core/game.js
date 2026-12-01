@@ -495,6 +495,14 @@ export function updateGame(game, dtRaw) {
     stopPlayerWeapon(game.pc);
     game.pc.ads = false;
     decayFx(fx, dt);
+    // Events still have to be drained *this* tick. This branch runs before the
+    // main event loop further down, and returning here without draining left
+    // `round_start` sitting in the queue: contacts from the previous round
+    // survived the freeze and were cleared one phase later, when the round went
+    // live. That is exactly the wrong moment — the tactical map is drawn during
+    // the freeze, so the first thing a player saw at the start of a round was
+    // the previous round's last known enemy positions.
+    drainAndHandleEvents(game);
     return { phaseChanged };
   }
 
@@ -715,6 +723,21 @@ export function updateGame(game, dtRaw) {
   // --- feedback / bookkeeping -----------------------------------------
   decayFx(fx, dt);
   pruneContacts(game);
+  drainAndHandleEvents(game);
+
+  // Safety net: if the last enemy dies exactly as the round ticks over, the
+  // match still resolves (never two triggers because endRound is idempotent).
+  return { phaseChanged };
+}
+
+/**
+ * Drain the match event queue and apply the UI-facing consequences.
+ *
+ * Pulled out of `updateGame` because the FREEZE branch returns before the main
+ * body runs, and that branch used to skip this entirely -- see the note there.
+ */
+function drainAndHandleEvents(game) {
+  const { match, fx } = game;
   const events = drainEvents(match);
   for (const e of events) {
     if (e.type === 'death') {
@@ -769,10 +792,6 @@ export function updateGame(game, dtRaw) {
       pushSound(fx, { type: 'go' });
     }
   }
-
-  // Safety net: if the last enemy dies exactly as the round ticks over, the
-  // match still resolves (never two triggers because endRound is idempotent).
-  return { phaseChanged };
 }
 
 /**

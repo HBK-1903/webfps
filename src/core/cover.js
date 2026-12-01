@@ -57,6 +57,14 @@ function candidateSpots(b) {
 // in a cell the pathfinder considers blocked and the bot can never reach it.
 const NAV_CLEARANCE = 0.45;
 
+/** Same test as `insideAnyBox` but with no body radius: is the point *in* a box? */
+function pointInAnyBox(x, z, boxes) {
+  for (const b of boxes) {
+    if (x > b.minX && x < b.maxX && z > b.minZ && z < b.maxZ) return true;
+  }
+  return false;
+}
+
 function insideAnyBox(x, z, boxes = MAP_AABBS) {
   for (const b of boxes) {
     if (circleOverlapsBox(x, z, NAV_CLEARANCE, b)) return true;
@@ -109,7 +117,23 @@ export function buildCoverPoints(boxes = MAP_AABBS, bounds = MAP.bounds) {
       const len = Math.hypot(s.faceX, s.faceZ) || 1;
       const fx = s.faceX / len;
       const fz = s.faceZ / len;
+      // A probe that lands inside another box does not describe this face at
+      // all: the spot is wedged against a wall and its "open" side points into
+      // it. Nothing can approach from there, and `hiddenFrom` passes trivially
+      // because the intervening geometry *is* the wall. 60 of the 228 points in
+      // the two shipped maps were like that -- bots believed they were covered
+      // from a direction with no threat in it, while the real approach, the one
+      // along the wall, saw them normally.
+      //
+      // Two things this deliberately does *not* do. It does not reject the face
+      // on `insideAnyBox`: that test inflates every box by the nav clearance, and
+      // on the arena's open field a 5 m probe is nearly always within clearance
+      // of *some* block, which cut that map from 58 points to 6. It also does not
+      // shorten the probe: 5 m is the scenario (a threat that far away can see
+      // over chest-high cover), and moving it to 2.5 m to "find open ground"
+      // rejects two thirds of every map for the wrong reason.
       const probe = { x: x + fx * 5, y: 1.55, z: z + fz * 5 };
+      if (pointInAnyBox(probe.x, probe.z, boxes)) continue;
       if (!hiddenFrom(x, z, probe, boxes)) continue;
       seen.add(`${x},${z}`);
       points.push({

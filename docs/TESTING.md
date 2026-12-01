@@ -13,7 +13,7 @@ gerçekten bir şey söyleyeceğini** seçer.
 |---|---|---|---|
 | `npm run check` | ~3 s | ESLint + palet denetimi | Her değişiklikten sonra. Sözdizimi ve renk sözleşmesi |
 | `npm run check:ai` | ~12 s | `ai.test.js`, `aim.test.js` | `src/core/bot.js`, `player.js`, `cover.js`, `combat.js` |
-| `npm run check:map` | ~9 s | `maps.test.js`, `nav.test.js` | `src/core/map.js`, `src/core/maps/**`, `navgrid.js` |
+| `npm run check:map` | ~10 s | `map-audit.mjs` + `maps.test.js`, `nav.test.js` | `src/core/map.js`, `src/core/maps/**`, `navgrid.js`, `cover.js` |
 | `npm run check:feel` | ~1 s | `weapons.js`, `aim.js`, `render-math.js`, `damage.js` testleri | `weapon.js`, `config.js` silah sayıları, `render/*.js` |
 | `npm run check:ui` | ~2 s | `ui`, `crosshair`, `tacticalmap` testleri | `src/ui/**`, `src/main.js`, `index.html` |
 | `npm run check:fast` | ~18 s | `check` + AI/feel/nav/match/integration | Commit öncesi. Tarayıcı ve görsel test yok |
@@ -24,7 +24,7 @@ gerçekten bir şey söyleyeceğini** seçer.
 | Değiştirdiğin şey | Preset |
 |---|---|
 | Bot algısı, nişan, siper, devriye | `check:ai` |
-| Harita geometrisi, spawn, rota | `check:map` |
+| Harita geometrisi, spawn, rota | `check:map` (`node tools/map-audit.mjs --svg screenshots` tepeden şema üretir) |
 | Silah sayıları, recoil, hasar | `check:feel` |
 | HUD, menü, ayarlar, palet | `check` + `check:ui` |
 | Render katmanı (sahne, viewmodel, fx) | `check:feel` |

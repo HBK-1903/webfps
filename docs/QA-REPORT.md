@@ -1,6 +1,6 @@
 # QA RAPORU — SIFIR NOKTA
 
-Üretim: `node tools/qa.mjs` · 2026-12-01 21:01 UTC
+Üretim: `node tools/qa.mjs` · 2026-12-01 21:50 UTC
 
 | Geçti | Uyarı | Hata |
 |---|---|---|
@@ -14,32 +14,32 @@
 
 | Durum | Senaryo | Ölçüm |
 |---|---|---|
-| ✅ PASS | tamamlanma | 4/4 maç bitti · skorlar 2-3, 3-2, 2-3, 2-3 |
-| ✅ PASS | raund süresi | ort 48.3 s · en uzun 80.0 s |
-| ✅ PASS | tıkanma oranı | 2/20 raund süre limitiyle karara bağlandı |
+| ✅ PASS | tamamlanma | 4/4 maç bitti · skorlar 0-3, 0-3, 2-3, 0-3 |
+| ✅ PASS | raund süresi | ort 51.7 s · en uzun 80.0 s |
+| ✅ PASS | tıkanma oranı | 3/14 raund süre limitiyle karara bağlandı |
 
 ## maç/normal
 
 | Durum | Senaryo | Ölçüm |
 |---|---|---|
-| ✅ PASS | tamamlanma | 4/4 maç bitti · skorlar 1-3, 1-3, 1-3, 1-3 |
-| ✅ PASS | raund süresi | ort 42.3 s · en uzun 80.0 s |
-| ✅ PASS | tıkanma oranı | 2/16 raund süre limitiyle karara bağlandı |
+| ✅ PASS | tamamlanma | 4/4 maç bitti · skorlar 2-3, 3-1, 1-3, 0-3 |
+| ✅ PASS | raund süresi | ort 36.8 s · en uzun 80.0 s |
+| ✅ PASS | tıkanma oranı | 1/16 raund süre limitiyle karara bağlandı |
 
 ## maç/hard
 
 | Durum | Senaryo | Ölçüm |
 |---|---|---|
-| ✅ PASS | tamamlanma | 4/4 maç bitti · skorlar 3-1, 3-2, 1-3, 1-3 |
-| ✅ PASS | raund süresi | ort 29.6 s · en uzun 80.0 s |
-| ✅ PASS | tıkanma oranı | 2/17 raund süre limitiyle karara bağlandı |
+| ✅ PASS | tamamlanma | 4/4 maç bitti · skorlar 2-3, 3-1, 0-3, 2-3 |
+| ✅ PASS | raund süresi | ort 23.1 s · en uzun 56.3 s |
+| ✅ PASS | tıkanma oranı | 0/17 raund süre limitiyle karara bağlandı |
 
 ## zorluk
 
 | Durum | Senaryo | Ölçüm |
 |---|---|---|
-| ✅ PASS | bot isabet oranı | kolay 27% (197/730) · normal 23% (127/564) · zor 30% (138/465) |
-| ✅ PASS | ayrışma | zor/kolay isabet farkı 10% |
+| ✅ PASS | bot isabet oranı | kolay 24% (216/902) · normal 26% (156/605) · zor 27% (137/508) |
+| ✅ PASS | ayrışma | zor/kolay isabet farkı 13% |
 | ✅ PASS | hata payı | zor botlar da kaçırıyor (LOS ve nişan hatası korunuyor) |
 | ✅ PASS | canlı geçiş | tüm botlar yeni profile geçti |
 | ✅ PASS | hasar sabitliği | maks can 100/100 (zorluk hasarı değiştirmiyor) |
@@ -77,7 +77,7 @@
 | Durum | Senaryo | Ölçüm |
 |---|---|---|
 | ✅ PASS | geri sayım kilidi | geri sayımda ateş/hasar yok |
-| ✅ PASS | ateş | 24 atış yapıldı |
+| ✅ PASS | ateş | 25 atış yapıldı |
 | ✅ PASS | hareket | oyuncu spawn'dan 19.2 m uzaklaştı |
 | ✅ PASS | maç sonu | skor 3-0 |
 

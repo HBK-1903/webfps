@@ -690,11 +690,21 @@ test('the new round clears the killcam', () => {
   }
   updateGame(game, 1 / 60);
   game.match.roundEndTimer = 0.001;
+  // The tick that begins the new round: `round_start` is handled here, so this
+  // is the exact frame the buffer must be empty on. Asserting after the *next*
+  // tick is what this test used to do, and it only passed because the event was
+  // handled a phase late -- the freeze branch returned before draining the queue
+  // and the clear landed when the round went live. On an empty map at the top of
+  // a round the readiness frame then started recording again, so the stale
+  // buffer was real and invisible. Assert on the boundary itself.
   updateGame(game, 1 / 60);
-  game.match.phaseTime = 0;
-  updateGame(game, 1 / 60);
+  assert.equal(game.match.phase, 'freeze', 'yeni raund FREEZE ile başlamalı');
   assert.equal(game.killcamPlayback, null, 'yeni raundda killcam kalmış');
   assert.equal(game.killcam.frames.length, 0, 'tampon temizlenmemiş');
+  // ...and the freeze must not immediately refill it: the player is alive and
+  // standing still, which is the state that used to write a frame right away.
+  updateGame(game, 1 / 60);
+  assert.equal(game.killcam.frames.length, 0, 'donma fazında tampon yeniden doldu');
 });
 
 test('holding a movement key does not cancel the killcam', () => {
