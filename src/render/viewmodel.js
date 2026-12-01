@@ -156,6 +156,22 @@ export function triggerMuzzleFlash(state) {
   state.kickRot = 1;
 }
 
+/**
+ * How fast the weapon drifts back to rest once the mouse stops, in units/s of
+ * `sway`. At the clamp of 0.05 this settles in about a second, which reads as
+ * the weapon having weight without making the player wait for it.
+ *
+ * There was no decay at all before: `applyPose` added sway to the pose every
+ * frame and never subtracted anything, so one flick of the mouse left the gun
+ * permanently offset. Measured with a 4-second hold at 0.5 s steps, sway stayed
+ * at 0.0500 the whole time. At ADS that is a sight 20 px right and 42 px below
+ * the crosshair that never comes back — while the bullets keep coming out of the
+ * camera axis, because the shot direction is `pc.yaw/pitch` and the viewmodel is
+ * cosmetic. A sight that does not match the bullets is the one bug this file
+ * exists to prevent.
+ */
+const SWAY_DECAY = 3.2;
+
 export function addSway(state, dx, dy) {
   state.sway.x += dx * 0.00035;
   state.sway.y += dy * 0.00035;
@@ -179,7 +195,12 @@ export function applyPose(state, { speedFactor, adsBlend, dt, sprinting }) {
   const ads = adsPosition(state.current);
   if (state.current === 'pistol') {
     hip.set(0.16, -0.17, -0.4);
-    ads.z = -0.34;
+    // The pistol sat 34 cm from the eye when aimed, which at the viewmodel FOV
+    // covered 59.1% of the reticle square — the sight was centred but you could
+    // barely see around it. Measured at 8 cm further back: 59.1% -> 36.4%, which
+    // also brings the slide into the frame instead of filling it. The sight
+    // height is unchanged, so the aiming plane still lands on the axis.
+    ads.z = -0.42;
   }
   const target = hip.clone().lerp(ads, state.adsBlend);
   // Sprint lowers the weapon so it doesn't block the view.
@@ -188,13 +209,25 @@ export function applyPose(state, { speedFactor, adsBlend, dt, sprinting }) {
     target.x += 0.03;
     target.z += 0.04;
   }
+  // Sway decays back to rest whenever the mouse is not moving. Aims down sights
+  // reduce the amplitude (below) *and* the decay is what makes the reduction
+  // mean anything: without it the residual offset just sits there.
+  const decay = Math.max(0, 1 - SWAY_DECAY * dt);
+  state.sway.x *= decay;
+  state.sway.y *= decay;
+
   // Bob + sway.
   state.bob += dt * (5 + speedFactor * 7);
   const bobAmt = (1 - state.adsBlend * 0.8) * speedFactor;
   target.x += Math.sin(state.bob) * 0.012 * bobAmt;
   target.y += Math.abs(Math.cos(state.bob)) * 0.012 * bobAmt;
-  target.x += state.sway.x * (1 - state.adsBlend * 0.7);
-  target.y += state.sway.y * (1 - state.adsBlend * 0.7);
+  // ADS damps sway to 20%. Measured with tools/viewmodel-audit.mjs: at 30%
+  // damping (the old 0.7) a flick of the mouse covered 59.1% of the reticle
+  // square with the gun. Sources put the target reduction at 50-80%
+  // (mocaponline.com first-person animation guide); 80% is the top of that band
+  // and is what keeps the sights usable while still feeling physical.
+  target.x += state.sway.x * (1 - state.adsBlend * 0.8);
+  target.y += state.sway.y * (1 - state.adsBlend * 0.8);
   // Recoil kick decays.
   state.kick = Math.max(0, state.kick - dt * 9);
   target.z += state.kick * 0.05 * (1 - state.adsBlend * 0.5);

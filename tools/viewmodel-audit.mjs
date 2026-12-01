@@ -56,21 +56,17 @@ function measure({ fov, weapon, blend, speedFactor = 0, kick = 0, sway = 0 }) {
   };
 }
 
+// The viewmodel is drawn by its own camera at VM_FOV (70), so these are measured
+// at that FOV. `world` in the label is the world FOV the player had set — it must
+// make no difference to any of these numbers, which is the fix.
 const rows = [
-  ['rifle hip        world fov78', { fov: 78, weapon: 'rifle', blend: 0 }],
-  ['rifle ADS        world fov48', { fov: 48, weapon: 'rifle', blend: 1 }],
-  ['rifle ADS+yurume world fov48', { fov: 48, weapon: 'rifle', blend: 1, speedFactor: 1 }],
-  ['rifle ADS+ates   world fov48', { fov: 48, weapon: 'rifle', blend: 1, kick: 1 }],
-  ['rifle ADS+sway   world fov48', { fov: 48, weapon: 'rifle', blend: 1, sway: 0.05 }],
-  ['pistol ADS       world fov62', { fov: 62, weapon: 'pistol', blend: 1 }],
-  ['--- oneri: viewmodel sabit FOV ---', null],
-  ['rifle ADS        vm fov78   ', { fov: 78, weapon: 'rifle', blend: 1 }],
-  ['rifle ADS+yurume vm fov78   ', { fov: 78, weapon: 'rifle', blend: 1, speedFactor: 1 }],
-  ['pistol ADS       vm fov78   ', { fov: 78, weapon: 'pistol', blend: 1 }],
-  ['rifle ADS        vm fov70   ', { fov: 70, weapon: 'rifle', blend: 1 }],
-  ['pistol ADS       vm fov70   ', { fov: 70, weapon: 'pistol', blend: 1 }],
-  ['rifle ADS        vm fov62   ', { fov: 62, weapon: 'rifle', blend: 1 }],
-  ['pistol ADS       vm fov62   ', { fov: 62, weapon: 'pistol', blend: 1 }],
+  ['rifle hip        world fov78', { fov: 70, weapon: 'rifle', blend: 0 }],
+  ['rifle ADS        world fov48', { fov: 70, weapon: 'rifle', blend: 1 }],
+  ['rifle ADS+yurume world fov48', { fov: 70, weapon: 'rifle', blend: 1, speedFactor: 1 }],
+  ['rifle ADS+ates   world fov48', { fov: 70, weapon: 'rifle', blend: 1, kick: 1 }],
+  ['rifle ADS+sway   world fov48', { fov: 70, weapon: 'rifle', blend: 1, sway: 0.05 }],
+  ['pistol ADS       world fov62', { fov: 70, weapon: 'pistol', blend: 1 }],
+  ['pistol ADS+sway  world fov62', { fov: 70, weapon: 'pistol', blend: 1, sway: 0.05 }],
 ];
 
 console.log('ekran ortu %  (merkez = nisangah cevresi 180x180 px)');

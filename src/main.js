@@ -2,7 +2,7 @@
 // match end), input, pointer lock and the render loop. All gameplay lives in
 // src/core and is driven exclusively through updateGame().
 
-import { GAME_TITLE, GAME_VERSION, WEAPONS, DIFFICULTY } from './core/config.js';
+import { GAME_TITLE, GAME_VERSION, DIFFICULTY } from './core/config.js';
 import { MAPS, getMap } from './core/maps/index.js';
 import {
   loadCareer,
@@ -31,7 +31,7 @@ import {
   spectateCamera,
 } from './core/game.js';
 import { eyePoint } from './core/actor.js';
-import { createScene, resizeScene, applyQuality, setWorldMap } from './render/scene.js';
+import { createScene, resizeScene, applyQuality, setWorldMap, renderFrame, worldFovForWeapon } from './render/scene.js';
 import { createRig, updateRig, disposeRig } from './render/actorRigs.js';
 import {
   createViewModel,
@@ -109,7 +109,10 @@ function boot() {
   // Built with the saved map already: the menu's own preview would otherwise
   // show the default map behind a picker that says otherwise.
   app.scene = createScene(canvas, app.settings.quality, getMap(app.settings.map));
-  app.viewmodel = createViewModel(app.scene.camera);
+  // The gun is parented to the *viewmodel* camera, not the world camera: it is
+  // drawn in its own pass at a fixed FOV so narrowing the world FOV for ADS does
+  // not magnify it. See renderFrame() in render/scene.js.
+  app.viewmodel = createViewModel(app.scene.vmCamera);
   app.fx = createFx(app.scene.camera);
   app.scene.scene.add(app.fx.group);
 
@@ -1271,9 +1274,10 @@ function renderGame(dt) {
   }
 
   // FOV blend between hip and ADS.
-  const w = WEAPONS[game.player.loadout.current];
   const baseFov = app.settings.fov;
-  const targetFov = game.pc.ads ? w.adsFov : baseFov;
+  // One source of truth for the zoom: the viewmodel has its own fixed FOV, so
+  // this is the *only* thing that should change the world projection.
+  const targetFov = worldFovForWeapon(game.player.loadout.current, game.pc.adsBlend, baseFov);
   camera.fov += (targetFov - camera.fov) * Math.min(1, 12 * dt);
   camera.updateProjectionMatrix();
 
@@ -1317,7 +1321,7 @@ function renderGame(dt) {
   });
 
   syncFx(app.fx, game.fx);
-  app.scene.renderer.render(app.scene.scene, camera);
+  renderFrame(app.scene, camera);
 }
 
 /**
@@ -1527,6 +1531,10 @@ function renderMenuScene(dt) {
   camera.fov = 62;
   camera.updateProjectionMatrix();
   app.viewmodel.root.visible = false;
+  // `autoClear` is off because the in-game frame is drawn in two passes.
+  // The menu has only one, so it clears explicitly rather than inheriting
+  // whatever the last frame left in the buffer.
+  renderer.clear();
   renderer.render(scene, camera);
 }
 

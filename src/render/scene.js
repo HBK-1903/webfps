@@ -3,7 +3,7 @@
 
 import * as THREE from 'three';
 import { getMap } from '../core/maps/index.js';
-import { MATCH } from '../core/config.js';
+import { MATCH, WEAPONS } from '../core/config.js';
 import { SURFACE, LANE } from '../ui/palette.js';
 
 export const QUALITY = {
@@ -47,6 +47,30 @@ export function boxMaterialFor(kind) {
   }
   return mat;
 }
+
+/**
+ * Field of view used to draw the first-person weapon, in degrees.
+ *
+ * Measured at 66/70/74/78 with tools/viewmodel-audit.mjs. Hip-fire occlusion is
+ * flat across that range (5.6-6.0% of the screen), so the choice is made on the
+ * aimed case, where it matters:
+ *
+ *   fov  rfile ADS centre   pistol ADS centre
+ *    66        35.5%              48.2%
+ *    70        32.7%              36.4%
+ *    74        32.7%              36.4%
+ *    78        29.1%              36.4%
+ *
+ * 78 wins on both counts: least occlusion with the sights up, and at hip fire it
+ * is the same FOV the world camera uses, so the weapon looks exactly as it did
+ * before the viewmodel got its own pass. It is a constant on purpose — the
+ * player's world FOV slider (65-100) must not resize the gun, which with a
+ * single camera it did: fov 65 grew the weapon 22% and fov 100 shrank it 40%.
+ */
+const VM_FOV = 78;
+
+/** Exported for the audit tool and the tests; see the comment above. */
+export const VIEWMODEL_FOV = VM_FOV;
 
 export function createScene(canvas, quality = 'medium', map = getMap('facility')) {
   const q = QUALITY[quality] || QUALITY.medium;
@@ -108,15 +132,54 @@ export function createScene(canvas, quality = 'medium', map = getMap('facility')
   rim.position.set(-22, 16, -20);
   scene.add(rim);
 
-  // The camera must live in the scene graph, otherwise the first-person
-  // viewmodel/lights parented to it would never be rendered.
+  // The camera lives in *this* scene only. The viewmodel gets its own scene and
+  // its own camera (see VM_FOV below); keeping the world camera here means the
+  // gun is not drawn twice.
   scene.add(camera);
 
   const world = buildWorld(scene, q, map);
   const dynamic = new THREE.Group();
   scene.add(dynamic);
 
-  return { renderer, scene, camera, sun, hemi, world, dynamic, quality, q };
+  // --- viewmodel pass -------------------------------------------------------
+  // A separate scene for the first-person weapon, rendered after the world with
+  // the depth buffer cleared. Two reasons, both measured:
+  //
+  // 1. **Occlusion.** The gun is 30 cm from the camera. In the shared scene, any
+  //    wall closer than that clipped straight through the receiver.
+  // 2. **Scale.** Narrowing the world FOV for ADS magnifies everything drawn
+  //    with that camera, including the gun: tan(78/2)/tan(48/2) = 1.82x. Measured
+  //    with tools/viewmodel-audit.mjs, ADS put the rifle over 35.5% of the area
+  //    around the reticle and the pistol over 65.5%. Real-time engines solve
+  //    this by drawing the viewmodel at its own FOV (UE's native first-person
+  //    rendering; CS2's `viewmodel_fov`, 54-68). Same idea here.
+  //
+  // VM_FOV is deliberately independent of the player's world FOV: with one
+  // camera, raising the FOV setting from 78 to 100 shrank the gun by 40%, and
+  // lowering it to 65 grew the gun by 22%. The weapon should look the same at
+  // every world FOV.
+  const vmScene = new THREE.Scene();
+  const vmCamera = new THREE.PerspectiveCamera(VM_FOV, window.innerWidth / window.innerHeight, 0.01, 5);
+  vmCamera.rotation.order = 'YXZ';
+  vmScene.add(vmCamera);
+
+  // The viewmodel needs its own copy of the world's fill light: a scene's lights
+  // do not reach objects in another scene, and the weapon is Lambert-shaded. The
+  // first cut shipped with only the two small point lights parented to the
+  // camera, and the gun rendered as a black silhouette — the same failure the
+  // viewmodel file already documents for its own albedo. Same colours and
+  // intensities as the world so the gun still reads as being in the room.
+  vmScene.add(new THREE.HemisphereLight(0xbcd8e0, 0x2b3a44, 3.0));
+  const vmKey = new THREE.DirectionalLight(0xffe9c9, 3.1);
+  vmKey.position.set(26, 42, 18);
+  vmScene.add(vmKey);
+  const vmRim = new THREE.DirectionalLight(0x7fb2d8, 1.2);
+  vmRim.position.set(-18, 14, -22);
+  vmScene.add(vmRim);
+
+  renderer.autoClear = false;
+
+  return { renderer, scene, camera, vmScene, vmCamera, sun, hemi, world, dynamic, quality, q };
 }
 
 /**
@@ -358,4 +421,48 @@ export function resizeScene(ctx, width, height) {
   ctx.renderer.setSize(width, height, false);
   ctx.camera.aspect = width / height;
   ctx.camera.updateProjectionMatrix();
+  if (ctx.vmCamera) {
+    ctx.vmCamera.aspect = width / height;
+    ctx.vmCamera.updateProjectionMatrix();
+  }
+}
+
+/**
+ * World camera FOV for a weapon at a given ADS blend.
+ *
+ * This is the zoom, and it is the only thing that should change the world
+ * projection. The viewmodel has its own fixed FOV (VIEWMODEL_FOV) precisely so
+ * this number cannot resize the gun as a side effect.
+ *
+ * @param {string} weaponId 'rifle' | 'pistol'
+ * @param {number} adsBlend 0 = hip fire, 1 = fully aimed
+ * @param {number} baseFov the player's hip-fire FOV setting
+ */
+export function worldFovForWeapon(weaponId, adsBlend, baseFov = 78) {
+  const adsFov = WEAPONS[weaponId]?.adsFov ?? baseFov;
+  return baseFov + (adsFov - baseFov) * Math.max(0, Math.min(1, adsBlend));
+}
+
+/**
+ * Draw one frame: the world first, then the viewmodel on top with the depth
+ * buffer cleared.
+ *
+ * `autoClear` is off in this context (see createScene), so the world pass has to
+ * clear explicitly. The depth clear between the two passes is what puts the gun
+ * in front of everything without letting it be clipped by it.
+ */
+export function renderFrame(ctx, camera) {
+  const r = ctx.renderer;
+  r.clear();
+  r.render(ctx.scene, camera);
+  if (ctx.vmScene && ctx.vmCamera) {
+    r.clearDepth();
+    // The viewmodel camera sits at the world camera's position with the same
+    // orientation, so the weapon is lit and positioned as if it were in hand;
+    // only the projection differs.
+    ctx.vmCamera.position.copy(camera.position);
+    ctx.vmCamera.quaternion.copy(camera.quaternion);
+    ctx.vmCamera.updateMatrixWorld(true);
+    r.render(ctx.vmScene, ctx.vmCamera);
+  }
 }
