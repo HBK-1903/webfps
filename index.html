@@ -190,6 +190,9 @@
         <footer class="menu-foot">
           <span id="build-tag">v0.9.0</span>
           <span>Tek oyunculu · Botlara karşı · Dost ateşi kapalı</span>
+          <!-- Tema renkleri buradan geliyor. Süs değil: hangi Pantone
+               referanslarının kullanıldığını yazılı bırakıyor. -->
+          <span class="menu-palette">PANTONE 15-4825 · 17-1564 · 14-0952</span>
         </footer>
       </div>
 
@@ -212,6 +215,11 @@
               <span class="diff-desc">Hızlı karar, daha iyi pozisyon ve takım desteği.</span>
             </button>
           </div>
+          <h3 class="map-title">HARİTA</h3>
+          <!-- Filled from the map registry at boot, so adding a map never means
+               editing this file. Each card carries the map id in a data
+               attribute; the blurbs come from the map objects themselves. -->
+          <div class="map-grid" id="map-grid" role="radiogroup" aria-label="Harita seçimi"></div>
           <div class="panel-actions">
             <button class="btn" data-action="menu">GERİ</button>
             <button class="btn btn-primary" data-action="start-match">MAÇI BAŞLAT</button>
@@ -245,12 +253,44 @@
                 <option value="high">Yüksek</option>
               </select>
             </label>
+            <label class="setting">
+              <span class="setting-label">NİŞAN HASSASİYETİ <b id="ads-sense-value">0.70</b></span>
+              <input id="ads-sense" type="range" min="0.3" max="1.5" step="0.05" value="0.7" />
+            </label>
+            <label class="setting toggle">
+              <span class="setting-label">DİKEY EKSENİ TERS ÇEVİR <b id="invert-y-value">KAPALI</b></span>
+              <input id="invert-y" type="checkbox" />
+            </label>
+            <label class="setting">
+              <span class="setting-label">NİŞANGAH RENGİ</span>
+              <select id="ch-color">
+                <option value="#54ff9f">Yeşil</option>
+                <option value="#ffffff">Beyaz</option>
+                <option value="#4fd1c5">Turkuaz</option>
+                <option value="#ffd166">Sarı</option>
+                <option value="#ff5d5d">Kırmızı</option>
+                <option value="#6ea8ff">Mavi</option>
+              </select>
+            </label>
+            <label class="setting">
+              <span class="setting-label">NİŞANGAH BOYUTU <b id="ch-size-value">7</b></span>
+              <input id="ch-size" type="range" min="3" max="14" step="1" value="7" />
+            </label>
+            <label class="setting">
+              <span class="setting-label">NİŞANGAH BOŞLUĞU <b id="ch-gap-value">6</b></span>
+              <input id="ch-gap" type="range" min="0" max="16" step="1" value="6" />
+            </label>
+            <label class="setting toggle">
+              <span class="setting-label">MERKEZ NOKTASI <b id="ch-dot-value">AÇIK</b></span>
+              <input id="ch-dot" type="checkbox" checked />
+            </label>
             <label class="setting toggle">
               <span class="setting-label">SİLAH SARSINTISI <b id="shake-value">AÇIK</b></span>
               <input id="shake" type="checkbox" checked />
             </label>
           </div>
           <div class="panel-actions">
+            <button class="btn" data-action="toggle-fullscreen">TAM EKRAN (F10)</button>
             <button class="btn" data-action="back">GERİ</button>
             <button class="btn btn-primary" data-action="apply-settings">UYGULA</button>
           </div>
@@ -270,7 +310,9 @@
             <div><kbd>1</kbd><kbd>2</kbd><span>Tabanca / Tüfek</span></div>
             <div><kbd>Tekerlek</kbd><span>Silah değiştir</span></div>
             <div><kbd>Shift</kbd><span>Koşma</span></div>
-            <div><kbd>Ctrl</kbd><span>Çömelme</span></div>
+            <div><kbd>C</kbd><span>Çömelme</span></div>
+            <div><kbd>Q</kbd><kbd>E</kbd><span>Ölünce: kamerayı gez</span></div>
+            <div><kbd>F</kbd><span>Ölünce: takım arkadaşını devral</span></div>
             <div><kbd>Esc</kbd><span>Duraklat</span></div>
           </div>
           <div class="panel-actions">
@@ -337,6 +379,29 @@
             <button class="btn btn-primary" data-action="rematch">YENİDEN OYNA</button>
             <button class="btn" data-action="menu">ANA MENÜ</button>
           </div>
+        </div>
+      </div>
+
+      <!-- Scoreboard. Held with Tab, like every browser FPS. Sits outside #hud
+           because it covers the screen and must survive the HUD's own state. -->
+      <div id="scoreboard" class="scoreboard hidden" role="region" aria-label="Skor tablosu">
+        <div class="sb-inner">
+          <div class="sb-head">
+            <span class="sb-team" id="sb-team-a">ALFA</span>
+            <span class="sb-score" id="sb-score">0 — 0</span>
+            <span class="sb-team" id="sb-team-b">BRAVO</span>
+          </div>
+          <div class="sb-cols">
+            <table class="sb-table" id="sb-table-a" aria-label="Alfa takımı">
+              <thead><tr><th>OYUNCU</th><th>Ö</th><th>ÖL</th></tr></thead>
+              <tbody></tbody>
+            </table>
+            <table class="sb-table" id="sb-table-b" aria-label="Bravo takımı">
+              <thead><tr><th>OYUNCU</th><th>Ö</th><th>ÖL</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+          <p class="sb-hint">Tab'ı basılı tut</p>
         </div>
       </div>
 

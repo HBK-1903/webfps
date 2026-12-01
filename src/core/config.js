@@ -53,7 +53,11 @@ export const MATCH = {
   roundTimeLimit: 80,
   matchEndDelay: 1.4,
   teamNames: { A: 'ALFA', B: 'BRAVO' },
-  teamColors: { A: 0x2f7fbf, B: 0xc2662f },
+  // PANTONE 15-4825 Blue Curacao / 17-1564 Fiesta. Seçim ölçümle: parlaklık
+  // farkı 1.92:1 ve renk körlüğü benzetiminde ayrışma 0.61/0.73. Eski çift
+  // 1.04:1 ile neredeyse aynı parlaklıktaydı; sarı+kahve denemesi 1.07:1'de
+  // kaldı. Ayrıntı: src/ui/palette.js, doğrulama: tools/palette-check.mjs.
+  teamColors: { A: 0x32becc, B: 0xdd4132 },
 };
 
 // Weapon data is original (no real-world model stats copied).
@@ -194,11 +198,35 @@ export const DEFAULT_SETTINGS = {
   shake: true,
   difficulty: 'normal',
   fov: 78,
+  // Every shooter on the web ships these two. `invertY` is muscle memory for a
+  // large minority of players, and an ADS multiplier is how you keep the same
+  // effective sensitivity once the FOV narrows — without it, aiming down sights
+  // feels faster than hip fire no matter how the base value is tuned.
+  invertY: false,
+  adsSensitivity: 0.7,
+  // Crosshair. Every browser shooter lets players tune this, and it is not
+  // cosmetic: a crosshair that disappears against a pale wall costs kills. A
+  // bright green dot is the common competitive choice, so that is the default.
+  crosshairColor: '#54ff9f',
+  crosshairSize: 7,
+  crosshairGap: 6,
+  crosshairDot: true,
+  // Which map to play. Kept in settings so the choice survives a reload; the
+  // value is validated against the map registry when it is loaded.
+  map: 'facility',
 };
 
 export const SETTINGS_LIMITS = {
   sensitivity: { min: 0.2, max: 3.0 },
   volume: { min: 0, max: 1 },
   fov: { min: 65, max: 100 },
+  adsSensitivity: { min: 0.3, max: 1.5 },
+  crosshairSize: { min: 3, max: 14 },
+  crosshairGap: { min: 0, max: 16 },
+  // Any #rrggbb. Kept as a whitelist rather than "anything goes" because this
+  // value reaches a CSS property directly.
+  crosshairColors: [
+    '#54ff9f', '#ffffff', '#4fd1c5', '#ffd166', '#ff5d5d', '#6ea8ff',
+  ],
   qualities: ['low', 'medium', 'high'],
 };

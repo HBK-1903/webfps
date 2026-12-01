@@ -3,7 +3,7 @@
 // pure consumer of this state, which is what makes the whole game testable.
 
 import { PLAYER, MATCH, DIFFICULTY } from './config.js';
-import { MAP_AABBS, MAP } from './map.js';
+import { getMap, DEFAULT_MAP_ID } from './maps/index.js';
 import { NavGrid } from './navgrid.js';
 import { raycastBoxes } from './collision.js';
 import { createMatch, startMatch, updateMatch, matchSnapshot, drainEvents, aliveCount, playerActor, registerDamage, PHASE } from './match.js';
@@ -61,17 +61,31 @@ export function mulberry32(seed) {
 }
 
 // The navigation grid is immutable map data (a few ms to build), so every game
-// instance shares one — important when a player rematches repeatedly.
-let sharedGrid = null;
-export function getNavGrid() {
-  if (!sharedGrid) sharedGrid = new NavGrid(MAP_AABBS);
-  return sharedGrid;
+// instance shares one — important when a player rematches repeatedly. Keyed by
+// map now that there is more than one: a single slot would hand the arena's
+// grid to a facility match after a map change, and the only symptom would be
+// bots walking into walls that are not there.
+const gridCache = new Map();
+export function getNavGrid(mapOrId = DEFAULT_MAP_ID) {
+  const map = typeof mapOrId === 'string' ? getMap(mapOrId) : mapOrId;
+  let grid = gridCache.get(map.id);
+  if (!grid) {
+    grid = new NavGrid(map.aabbs, { bounds: map.bounds });
+    gridCache.set(map.id, grid);
+  }
+  return grid;
 }
 
-export function createGame({ difficulty = 'normal', seed = 12345, grid = null } = {}) {
+export function createGame({
+  difficulty = 'normal',
+  seed = 12345,
+  grid = null,
+  map: mapId = DEFAULT_MAP_ID,
+} = {}) {
   const rng = mulberry32(seed);
-  const match = createMatch({ difficulty });
-  const navGrid = grid || getNavGrid();
+  const map = getMap(mapId);
+  const match = createMatch({ difficulty, map: map.id });
+  const navGrid = grid || getNavGrid(map);
   const coordinator = createCoordinator();
   const player = playerActor(match);
   const pc = createPlayerController(player);
@@ -85,6 +99,10 @@ export function createGame({ difficulty = 'normal', seed = 12345, grid = null } 
 
   const game = {
     match,
+    // The chosen map, by reference rather than by id: every consumer below reads
+    // geometry or routes many times per frame, and a lookup each time would be
+    // both slower and one more place for a stale id to hide.
+    map,
     grid: navGrid,
     coordinator,
     player,
@@ -150,15 +168,17 @@ const SPARKS_MAX = 160;
 // Where the spectator camera is allowed to go. Derived from the map rather than
 // hard-coded, and given headroom above the walls so a free camera can look down
 // over the lanes without leaving the level.
-const SPECTATE_BOUNDS = {
-  minX: MAP.bounds.minX,
-  maxX: MAP.bounds.maxX,
-  minY: 0.4,
-  maxY: 14,
-  minZ: MAP.bounds.minZ,
-  maxZ: MAP.bounds.maxZ,
-  margin: 0.5,
-};
+function spectateBoundsFor(map) {
+  return {
+    minX: map.bounds.minX,
+    maxX: map.bounds.maxX,
+    minY: 0.4,
+    maxY: 14,
+    minZ: map.bounds.minZ,
+    maxZ: map.bounds.maxZ,
+    margin: 0.5,
+  };
+}
 
 function createFxState() {
   return {
@@ -247,12 +267,24 @@ function pruneContacts(game) {
   }
 }
 
-export function addLookInput(game, dxPixels, dyPixels, sensitivity) {
+/**
+ * Apply a mouse delta to the camera.
+ *
+ * @param {object} opts
+ * @param {number} [opts.adsSensitivity] multiplier while aiming down sights
+ * @param {boolean} [opts.invertY] flip the vertical axis
+ *
+ * The ADS multiplier exists because narrowing the FOV makes the same mouse
+ * movement cover less of the screen: without it, aiming down sights feels
+ * faster than hip fire however the base sensitivity is tuned.
+ */
+export function addLookInput(game, dxPixels, dyPixels, sensitivity, { adsSensitivity = 1, invertY = false } = {}) {
   if (game.paused) return;
   if (!game.player.alive) return;
   // 0.022 deg per pixel at sensitivity 1 is a comfortable desktop default.
-  const scale = 0.022 * sensitivity;
-  addLook(game.pc, dxPixels * scale, dyPixels * scale);
+  let scale = 0.022 * sensitivity;
+  if (game.pc.ads) scale *= adsSensitivity;
+  addLook(game.pc, dxPixels * scale, invertY ? -dyPixels * scale : dyPixels * scale);
 }
 
 export function setInput(game, patch) {
@@ -303,7 +335,7 @@ export function updateGame(game, dtRaw) {
     // While dead the controller is not stepped: it would keep applying
     // movement to a corpse. The spectator camera takes over instead, and the
     // renderer reads `spectateCamera()`.
-    updatePlayer(game.pc, game.input, { boxes: MAP_AABBS, dt, advanceTime: true });
+    updatePlayer(game.pc, game.input, { boxes: game.map.aabbs, dt, advanceTime: true });
     game.pc.ads = game.input.ads && game.player.alive;
     if (!game.player.alive) updateSpectate(game, dt);
     // Recoil: transfer weapon recoil into the visual camera kick.
@@ -349,7 +381,7 @@ export function updateGame(game, dtRaw) {
     }
 
     if (game.input.fire && game.player.alive) {
-      const shots = playerTryFire(game.pc, { actors: match.actors, boxes: MAP_AABBS, rng: game.rng });
+      const shots = playerTryFire(game.pc, { actors: match.actors, boxes: game.map.aabbs, rng: game.rng });
       for (const s of shots) {
         game.stats.shots += 1;
       game.matchStats.shots += 1;
@@ -409,7 +441,7 @@ export function updateGame(game, dtRaw) {
       if (!mate.brain || !mate.alive || mate.team !== game.player.team) continue;
       for (const foe of match.actors) {
         if (!foe.alive || foe.team === mate.team) continue;
-        if (canSee(mate, foe, MAP_AABBS)) reportContact(game, foe);
+        if (canSee(mate, foe, game.map.aabbs)) reportContact(game, foe);
       }
     }
 
@@ -425,7 +457,7 @@ export function updateGame(game, dtRaw) {
       bot.wasReloading = botReloadingNow;
       updateBot(match, bot, dt, {
         grid: game.grid,
-        boxes: MAP_AABBS,
+        boxes: game.map.aabbs,
         coordinator: game.coordinator,
         onShot: ({ shooter, shot, result, origin }) => {
           addTracer(fx, origin, result.cast.point, result.cast.type);
@@ -506,7 +538,21 @@ export function updateGame(game, dtRaw) {
   const events = drainEvents(match);
   for (const e of events) {
     if (e.type === 'death') {
-      if (!game.player.alive && e.actorId === game.player.id) onPlayerDeath(game);
+      if (!game.player.alive && e.actorId === game.player.id) {
+        // Pair this death with *its own* record instead of reading the shared
+        // `lastDeath` slot a tick late. Every kill overwrites that slot, so when
+        // a teammate died in the same burst of fire the report found somebody
+        // else's record, the victimId check failed, and the death screen said
+        // "BİLİNMİYOR" with no weapon and a distance of 0 — for a death it had
+        // witnessed perfectly well. `roundKills` is append-only for the round
+        // and each entry carries the record from `registerDamage`, so the last
+        // entry naming this actor is exactly the kill that ended their life.
+        const mine = [...match.roundKills]
+          .reverse()
+          .find((k) => k.death && k.death.victimId === game.player.id);
+        game.playerDeathRecord = mine ? mine.death : null;
+        onPlayerDeath(game);
+      }
       pushKillfeed(fx, { text: `${e.name} elendi`, team: e.team, age: 0, kind: 'death' });
       pushSound(fx, { type: 'death' });
     } else if (e.type === 'round_start') {
@@ -565,7 +611,9 @@ function onPlayerDeath(game) {
   stopPlayerWeapon(game.pc);
 
   const { match } = game;
-  const d = match.lastDeath && match.lastDeath.victimId === game.player.id ? match.lastDeath : null;
+  const record = game.playerDeathRecord || match.lastDeath;
+  const d = record && record.victimId === game.player.id ? record : null;
+  game.playerDeathRecord = null;
   const killer = d ? match.actors.find((a) => a.id === d.attackerId) : null;
   const teammates = match.actors.filter((a) => a.team === game.player.team && !a.isPlayer);
 
@@ -581,6 +629,11 @@ function onPlayerDeath(game) {
     }),
     // The killcam only replays when there is actually something to replay.
     killerId: d ? d.attackerId : null,
+    // Round damage, not match damage: a death screen answers "what did this life
+    // cost us", and a number that grew across the whole match says nothing
+    // about the round you just lost. `game.stats` already resets every round.
+    roundDamage: Math.round(game.stats.damageDealt),
+    roundShots: game.stats.shots,
     // Seconds since the player died; advanced by the caller so the UI can time
     // the report -> spectate transition without its own clock.
     age: 0,
@@ -666,7 +719,13 @@ export function cycleSpectateTarget(game, dir) {
     if (!candidates.length) return null;
     sp.mode = 'follow';
     sp.locked = false;
-    sp.targetId = cycleSpectate(candidates, null, dir).id;
+    // Continue the cycle from where it left off, not from "nothing selected".
+    // `sp.targetId` survives the detach on purpose, and passing null here re-ran
+    // the "no current target" branch on every press: E always jumped to the
+    // first teammate and Q always jumped to the last one, so from free flight
+    // the cycle could never advance past its first step.
+    const from = candidates.some((c) => c.id === sp.targetId) ? sp.targetId : null;
+    sp.targetId = cycleSpectate(candidates, from, dir).id;
     return sp.targetId;
   }
   const candidates = spectateCandidates({
@@ -748,13 +807,13 @@ function updateSpectate(game, dt) {
     const eye = spectateEye(target);
     // Keep the camera out of walls: if the pulled-back position is behind
     // geometry, walk it toward the target until the view is clear.
-    let cam = clampCamera(eye.x, eye.y, eye.z, SPECTATE_BOUNDS);
-    if (cameraOccluded(cam, { x: target.x, y: eye.y, z: target.z }, (ox, oy, oz, dx, dy, dz, max) => raycastBoxes(ox, oy, oz, dx, dy, dz, MAP_AABBS, max))) {
+    let cam = clampCamera(eye.x, eye.y, eye.z, spectateBoundsFor(game.map));
+    if (cameraOccluded(cam, { x: target.x, y: eye.y, z: target.z }, (ox, oy, oz, dx, dy, dz, max) => raycastBoxes(ox, oy, oz, dx, dy, dz, game.map.aabbs, max))) {
       // Two fallbacks, cheapest first: half the distance, then the actor's own
       // head. A camera that never clips is worth more than a perfect angle.
       const half = spectateEye(target, { back: 1.2, up: 0.25 });
-      const halfCam = clampCamera(half.x, half.y, half.z, SPECTATE_BOUNDS);
-      const blocked = cameraOccluded(halfCam, { x: target.x, y: half.y, z: target.z }, (ox, oy, oz, dx, dy, dz, max) => raycastBoxes(ox, oy, oz, dx, dy, dz, MAP_AABBS, max));
+      const halfCam = clampCamera(half.x, half.y, half.z, spectateBoundsFor(game.map));
+      const blocked = cameraOccluded(halfCam, { x: target.x, y: half.y, z: target.z }, (ox, oy, oz, dx, dy, dz, max) => raycastBoxes(ox, oy, oz, dx, dy, dz, game.map.aabbs, max));
       cam = blocked ? { x: target.x, y: eyePoint(target).y, z: target.z } : halfCam;
     }
 
@@ -785,8 +844,23 @@ function updateSpectate(game, dt) {
   // Free flight is skipped entirely while a replay owns the camera, even if an
   // earlier tick already flipped the mode.
   if (sp.mode === 'free' && !(game.killcamPlayback && !game.killcamPlayback.done)) {
+    // A free camera with no position throws on the next line (`sp.cam.yaw`), and
+    // an exception inside the tick stops the render loop -- every later frame,
+    // every HUD update and every spectate/possession step fails with messages
+    // that name something else entirely. It is reachable: the killcam hand-off
+    // clears `sp.cam`, and `mode` can already be 'free' by then. The invariants
+    // are cheap, so they are enforced rather than assumed.
+    if (!sp.cam) {
+      sp.cam = {
+        x: game.player.x,
+        y: eyePoint(game.player).y + 0.4,
+        z: game.player.z,
+        yaw: sp.yaw || 0,
+        pitch: sp.pitch || 0,
+      };
+    }
     const step = freeCameraStep(sp.cam, game.input, dt);
-    const clamped = clampCamera(step.x, step.y, step.z, SPECTATE_BOUNDS);
+    const clamped = clampCamera(step.x, step.y, step.z, spectateBoundsFor(game.map));
     sp.cam = { ...sp.cam, x: clamped.x, y: clamped.y, z: clamped.z };
     // Look is applied by the normal mouse path into sp.yaw / sp.pitch.
     sp.cam.yaw = sp.yaw;
@@ -982,6 +1056,20 @@ export function drainSounds(game) {
 }
 
 /** Everything the HUD needs in one object. */
+/** Scoreboard rows for one team. No coordinates — see the note at the call site. */
+function rosterFor(match, team) {
+  return match.actors
+    .filter((a) => a.team === team)
+    .map((a) => ({
+      id: a.id,
+      name: a.name,
+      kills: a.kills || 0,
+      deaths: a.deaths || 0,
+      alive: a.alive,
+      isPlayer: Boolean(a.isPlayer),
+    }));
+}
+
 export function hudState(game) {
   const p = game.player;
   const w = activeWeapon(p.loadout);
@@ -1015,6 +1103,15 @@ export function hudState(game) {
       // are deliberately absent — they arrive through `contacts` instead.
       .map((a) => ({ id: a.id, name: a.name, alive: a.alive, isPlayer: a.isPlayer, health: Math.round(a.health), x: a.x, z: a.z })),
     enemiesAlive: aliveCount(game.match, p.team === 'A' ? 'B' : 'A'),
+    // Scoreboard roster (Tab). Kills and deaths for both teams, because that is
+    // public information in every shooter with a scoreboard. Positions of the
+    // enemy team are deliberately absent: a held key must never become a wall
+    // hack, and `teamMates` above is the only place coordinates are allowed to
+    // leave the simulation.
+    roster: {
+      A: rosterFor(game.match, 'A'),
+      B: rosterFor(game.match, 'B'),
+    },
     difficulty: game.match.difficulty,
     paused: game.paused,
     // Tactical-map inputs. `contacts` is the player's side's knowledge of enemy

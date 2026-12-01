@@ -3,6 +3,7 @@
 // src/core and is driven exclusively through updateGame().
 
 import { GAME_TITLE, GAME_VERSION, WEAPONS, DIFFICULTY } from './core/config.js';
+import { MAPS, getMap } from './core/maps/index.js';
 import {
   loadCareer,
   recordMatch,
@@ -29,7 +30,7 @@ import {
   spectateCamera,
 } from './core/game.js';
 import { eyePoint } from './core/actor.js';
-import { createScene, resizeScene, applyQuality } from './render/scene.js';
+import { createScene, resizeScene, applyQuality, setWorldMap } from './render/scene.js';
 import { createRig, updateRig, disposeRig } from './render/actorRigs.js';
 import {
   createViewModel,
@@ -44,6 +45,8 @@ import { applyCameraAngles } from './render/math.js';
 import { createHud } from './ui/hud.js';
 import { createAudio, soundPlacement } from './ui/audio.js';
 import { loadSettings, saveSettings, sanitize } from './ui/settings.js';
+import { enterGameFullscreen, exitGameFullscreen, isFullscreen, keyboardLockSupported, watchFullscreen } from './ui/fullscreen.js';
+import { applyCrosshair } from './ui/crosshair.js';
 import GUI from 'lil-gui';
 import { WEAPONS as TUNING_WEAPONS, DIFFICULTY as TUNING_DIFFICULTY, PLAYER as TUNING_PLAYER, COMBAT as TUNING_COMBAT } from './core/config.js';
 import { setDifficulty } from './core/game.js';
@@ -102,7 +105,9 @@ const app = {
 // ---------------------------------------------------------------- boot ---
 function boot() {
   const canvas = $('view');
-  app.scene = createScene(canvas, app.settings.quality);
+  // Built with the saved map already: the menu's own preview would otherwise
+  // show the default map behind a picker that says otherwise.
+  app.scene = createScene(canvas, app.settings.quality, getMap(app.settings.map));
   app.viewmodel = createViewModel(app.scene.camera);
   app.fx = createFx(app.scene.camera);
   app.scene.scene.add(app.fx.group);
@@ -111,8 +116,10 @@ function boot() {
   syncSettingsUI(app.settings);
   $('build-tag').textContent = `${GAME_TITLE} v${GAME_VERSION}`;
 
+  buildMapCards();
   bindUI();
   bindInput(canvas);
+  setupFullscreenWatch();
 
   // Installed-app support. On file:// this is a no-op, so the offline
   // single-file build keeps working exactly as before.
@@ -159,13 +166,63 @@ function hideAllScreens() {
   for (const node of Object.values(screens)) node.classList.add('hidden');
 }
 
+/**
+ * Fill the map picker from the registry.
+ *
+ * The cards are built in JS rather than written into index.html so a third map
+ * is one entry in maps/index.js and nothing else. `role="radio"` on each button
+ * is what makes the group announce as a single choice to a screen reader
+ * instead of as two unrelated buttons.
+ */
+function buildMapCards() {
+  const grid = $('map-grid');
+  if (!grid) return;
+  grid.innerHTML = '';
+  for (const map of MAPS) {
+    const card = document.createElement('button');
+    card.className = 'map-card';
+    card.type = 'button';
+    card.dataset.map = map.id;
+    card.setAttribute('role', 'radio');
+    card.setAttribute('aria-checked', map.id === app.settings.map ? 'true' : 'false');
+    if (map.id === app.settings.map) card.classList.add('selected');
+    const name = document.createElement('span');
+    name.className = 'map-name';
+    name.textContent = map.name;
+    const blurb = document.createElement('span');
+    blurb.className = 'map-desc';
+    blurb.textContent = map.blurb;
+    card.append(name, blurb);
+    card.addEventListener('click', () => selectMap(map.id));
+    grid.append(card);
+  }
+}
+
+function selectMap(id) {
+  app.settings.map = getMap(id).id;
+  saveSettings(app.settings);
+  for (const card of document.querySelectorAll('.map-card')) {
+    const on = card.dataset.map === app.settings.map;
+    card.classList.toggle('selected', on);
+    card.setAttribute('aria-checked', on ? 'true' : 'false');
+  }
+}
+
 function startMatchFlow(difficulty) {
   app.audio.resume();
   app.settings.difficulty = difficulty;
   saveSettings(app.settings);
 
   disposeGame();
-  app.game = createGame({ difficulty, seed: (Math.random() * 1e9) | 0 });
+  app.game = createGame({
+    difficulty,
+    map: app.settings.map,
+    seed: (Math.random() * 1e9) | 0,
+  });
+  // The world is rebuilt rather than patched: swapping the mesh group keeps the
+  // renderer, camera and every material, so a map change is not a visible hitch.
+  setWorldMap(app.scene, app.game.map);
+  app.hud.setMap(app.game.map);
   // Settings are applied once at boot, before any game exists, so `applySettings`
   // skips every game-scoped option (`if (app.game)`). Without this line a saved
   // "screen shake off" was silently ignored and came back on at the first match.
@@ -189,7 +246,7 @@ function startMatchFlow(difficulty) {
   app.hud.resetTeamLists();
   // Paint the HUD immediately with the fresh round state (no 1-frame stale HUD).
   app.hud.update(hudState(app.game), 0);
-  showToast(`Zorluk: ${DIFFICULTY[difficulty].label} · İlk 3 raundu alan kazanır`, 2600);
+  showToast(`${app.game.map.name} · Zorluk: ${DIFFICULTY[difficulty].label} · İlk 3 raundu alan kazanır`, 2600);
   lockPointer();
 }
 
@@ -213,6 +270,11 @@ function goToMenu() {
 
 function pauseGame() {
   if (app.state !== 'playing' || !app.game) return;
+  // A held Tab must not stay open over the pause menu.
+  if (app.scoreboardOpen) {
+    app.scoreboardOpen = false;
+    if (app.hud) app.hud.showScoreboard(false);
+  }
   setPaused(app.game, true);
   app.state = 'paused';
   exitPointerLock();
@@ -508,6 +570,17 @@ function syncSettingsUI(s) {
   $('quality').value = s.quality;
   $('shake').checked = s.shake;
   $('shake-value').textContent = s.shake ? 'AÇIK' : 'KAPALI';
+  $('ads-sense').value = String(s.adsSensitivity);
+  $('ads-sense-value').textContent = Number(s.adsSensitivity).toFixed(2);
+  $('invert-y').checked = s.invertY;
+  $('invert-y-value').textContent = s.invertY ? 'AÇIK' : 'KAPALI';
+  $('ch-color').value = s.crosshairColor;
+  $('ch-size').value = String(s.crosshairSize);
+  $('ch-size-value').textContent = String(s.crosshairSize);
+  $('ch-gap').value = String(s.crosshairGap);
+  $('ch-gap-value').textContent = String(s.crosshairGap);
+  $('ch-dot').checked = s.crosshairDot;
+  $('ch-dot-value').textContent = s.crosshairDot ? 'AÇIK' : 'KAPALI';
   for (const card of document.querySelectorAll('.diff-card')) {
     card.classList.toggle('selected', card.dataset.difficulty === s.difficulty);
   }
@@ -520,6 +593,12 @@ function readSettingsUI() {
     fov: Number($('fov').value),
     quality: $('quality').value,
     shake: $('shake').checked,
+    invertY: $('invert-y').checked,
+    adsSensitivity: Number($('ads-sense').value),
+    crosshairColor: $('ch-color').value,
+    crosshairSize: Number($('ch-size').value),
+    crosshairGap: Number($('ch-gap').value),
+    crosshairDot: $('ch-dot').checked,
     difficulty: document.querySelector('.diff-card.selected')?.dataset.difficulty || app.settings.difficulty,
   });
 }
@@ -529,6 +608,7 @@ function applySettings(s, { persist = true } = {}) {
   app.audio.setVolume(s.volume);
   applyQuality(app.scene, s.quality);
   if (app.game) app.game.shake = s.shake;
+  applyCrosshair(document.getElementById('crosshair'), s);
   if (persist) saveSettings(s);
   syncSettingsUI(s);
 }
@@ -594,6 +674,11 @@ function bindUI() {
         showToast('Ayarlar kaydedildi');
         showScreen(app.settingsReturn || 'menu');
         break;
+      case 'toggle-fullscreen':
+        // Deliberately does not navigate: the player stays on the settings
+        // screen so they can see that the browser granted (or refused) it.
+        toggleGameFullscreen();
+        break;
       case 'menu':
         goToMenu();
         break;
@@ -649,6 +734,28 @@ function bindUI() {
   $('shake').addEventListener('change', (e) => {
     $('shake-value').textContent = e.target.checked ? 'AÇIK' : 'KAPALI';
   });
+  $('ads-sense').addEventListener('input', (e) => {
+    $('ads-sense-value').textContent = Number(e.target.value).toFixed(2);
+  });
+  $('invert-y').addEventListener('change', (e) => {
+    $('invert-y-value').textContent = e.target.checked ? 'AÇIK' : 'KAPALI';
+  });
+  // Crosshair controls preview live: the player is looking at the crosshair
+  // while dragging, so waiting for UYGULA would hide the thing being tuned.
+  const previewCrosshair = () => applyCrosshair($('crosshair'), sanitize({ ...readSettingsUI() }));
+  $('ch-color').addEventListener('change', previewCrosshair);
+  $('ch-size').addEventListener('input', (e) => {
+    $('ch-size-value').textContent = e.target.value;
+    previewCrosshair();
+  });
+  $('ch-gap').addEventListener('input', (e) => {
+    $('ch-gap-value').textContent = e.target.value;
+    previewCrosshair();
+  });
+  $('ch-dot').addEventListener('change', (e) => {
+    $('ch-dot-value').textContent = e.target.checked ? 'AÇIK' : 'KAPALI';
+    previewCrosshair();
+  });
 }
 
 function resetRigsForNewMatch() {
@@ -671,6 +778,22 @@ function resetRigsForNewMatch() {
 }
 
 const keys = new Set();
+
+// Every key the game owns while a match is running. Held keys get their browser
+// default swallowed so a game binding never doubles as a page shortcut.
+//
+// Ctrl was crouch until it turned out the browser reserves a few of its combos
+// outright: Ctrl+W closes the tab and no page script can call preventDefault()
+// on it, so crouch-walking forward quit the match. Crouch moved to C (what
+// Krunker and Deadshot use); Space is here because it would otherwise scroll.
+// Modifier combos that stay out of our reach are handled by fullscreen +
+// the Keyboard Lock API, and by the beforeunload guard below.
+const GAME_KEYS = new Set([
+  'KeyW', 'KeyA', 'KeyS', 'KeyD',
+  'KeyC', 'Space',
+  'ShiftLeft', 'ShiftRight',
+  'ControlLeft', 'ControlRight',
+]);
 
 /** True while the player is dead and the round is still running. */
 function isPlayerDead() {
@@ -714,7 +837,7 @@ function bindInput(canvas) {
       forward,
       right,
       sprint: keys.has('ShiftLeft') || keys.has('ShiftRight'),
-      crouch: keys.has('ControlLeft') || keys.has('ControlRight'),
+      crouch: keys.has('KeyC'),
     });
   };
 
@@ -732,16 +855,36 @@ function bindInput(canvas) {
       if (app.debug) showToast('Hata ayıklama katmanı açık (bilgi amaçlı)', 2000);
       return;
     }
+    if (e.code === 'Tab') {
+      // Held, like every browser FPS. preventDefault is essential: Tab would
+      // otherwise move focus out of the canvas and the game would stop hearing
+      // the keyboard.
+      e.preventDefault();
+      if (app.state === 'playing' && app.game) {
+        app.hud.showScoreboard(true, hudState(app.game));
+        app.scoreboardOpen = true;
+      }
+      return;
+    }
+    if (e.code === 'F10') {
+      // F11 belongs to the browser; F10 is ours and works in any state.
+      e.preventDefault();
+      toggleGameFullscreen();
+      return;
+    }
     if (e.code === 'Escape') {
       if (app.state === 'playing') pauseGame();
       else if (app.state === 'paused') resumeGame();
       return;
     }
     if (app.state !== 'playing' || !app.game) return;
-    if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ShiftLeft', 'ShiftRight', 'ControlLeft', 'ControlRight'].includes(e.code)) {
+    if (GAME_KEYS.has(e.code)) {
       keys.add(e.code);
       updateMoveInput();
-      if (e.code === 'ControlLeft' || e.code === 'ControlRight') e.preventDefault();
+      // Swallow the browser default for every key the game owns. Ctrl is still
+      // in this set: it is no longer crouch, but a player who rests a hand on
+      // it must not send Ctrl+S (save page) or Ctrl+F (find) to the browser.
+      e.preventDefault();
       return;
     }
     if (e.repeat) return;
@@ -788,6 +931,15 @@ function bindInput(canvas) {
   window.addEventListener('keyup', (e) => {
     keys.delete(e.code);
     updateMoveInput();
+    if (e.code === 'Tab' && app.scoreboardOpen) {
+      e.preventDefault();
+      app.scoreboardOpen = false;
+      app.hud.showScoreboard(false);
+    }
+    // Symmetric with keydown: releasing a key the game owns must not fall
+    // through to the page either (Ctrl on its own opens nothing, but a
+    // half-released combo can still trigger a browser action).
+    if (GAME_KEYS.has(e.code)) e.preventDefault();
   });
 
   window.addEventListener('blur', () => {
@@ -799,6 +951,23 @@ function bindInput(canvas) {
 
   document.addEventListener('visibilitychange', () => {
     if (document.hidden && app.state === 'playing') pauseGame();
+  });
+
+  // Last line of defence against the shortcuts no page may intercept. A handful
+  // of browser combos (Ctrl+W, Ctrl+T, Ctrl+N, Cmd+W ...) ignore preventDefault
+  // entirely; when the tab is the last one, Ctrl+W closes the window. We cannot
+  // block that, so we at least stop it from happening silently mid-match: the
+  // browser shows its "Leave site?" prompt and the player keeps their round.
+  // Fullscreen + Keyboard Lock (see the fullscreen toggle) is the real fix and
+  // makes this prompt unnecessary while it is active.
+  window.addEventListener('beforeunload', (e) => {
+    // `goToMenu` disposes the game first, so returning to the menu never
+    // trips this — only an unload that would actually cost a round does.
+    if (app.state !== 'playing' || !app.game || app.game.paused) return;
+    e.preventDefault();
+    // Older browsers need a truthy returnValue to show the prompt at all.
+    e.returnValue = '';
+    return '';
   });
 
   canvas.addEventListener('mousedown', (e) => {
@@ -831,7 +1000,10 @@ function bindInput(canvas) {
   document.addEventListener('mousemove', (e) => {
     if (app.state !== 'playing' || !app.game) return;
     if (!isPointerLocked()) return;
-    addLookInput(app.game, e.movementX || 0, e.movementY || 0, app.settings.sensitivity);
+    addLookInput(app.game, e.movementX || 0, e.movementY || 0, app.settings.sensitivity, {
+      adsSensitivity: app.settings.adsSensitivity,
+      invertY: app.settings.invertY,
+    });
     addSway(app.viewmodel, e.movementX || 0, e.movementY || 0);
   });
 
@@ -955,6 +1127,9 @@ function afterGameUpdate(dt) {
   const game = app.game;
   const snap = hudState(game);
   app.hud.update(snap, dt);
+  // A held Tab keeps the scoreboard live: kills land while you are looking at
+  // it, which is the whole point of holding the key instead of opening a menu.
+  if (app.scoreboardOpen) app.hud.showScoreboard(true, snap);
 
   // Audio cues raised by the core.
   for (const s of drainSounds(game)) {
@@ -1240,6 +1415,54 @@ function buildTuningPanel() {
   app.tuningGui = gui;
   // Keep panel values in sync with the config at first open.
   void m;
+}
+
+/**
+ * Fullscreen plus Keyboard Lock, so the shortcuts no page may intercept
+ * (Ctrl+W above all) reach the game instead of the browser.
+ *
+ * The lock is Chromium-only and needs a real user gesture, so this is wired to
+ * a keypress and a menu button rather than called automatically. Whatever the
+ * browser actually granted is reported back to the player: claiming a lock that
+ * was refused would leave them crouch-walking into a closed tab again.
+ */
+async function toggleGameFullscreen() {
+  if (isFullscreen(document)) {
+    const left = await exitGameFullscreen();
+    if (left) showToast('Tam ekrandan çıkıldı', 1400);
+    return;
+  }
+  const res = await enterGameFullscreen();
+  if (!res.fullscreen) {
+    showToast('Tam ekran reddedildi (tarayıcı izin vermedi)', 2200);
+    return;
+  }
+  if (res.locked) {
+    showToast('Tam ekran + klavye kilidi açık — Ctrl+W artık oyuna geliyor', 2600);
+  } else if (res.reason === 'no-keyboard-lock') {
+    // Firefox / Safari. Fullscreen still helps, but be honest about the gap.
+    showToast('Tam ekran açık — bu tarayıcıda klavye kilidi yok, Ctrl+W sekmeyi kapatabilir', 3200);
+  } else {
+    showToast('Tam ekran açık (klavye kilidi alınamadı)', 2200);
+  }
+}
+
+// The keyboard lock only exists while the document is fullscreen. A player can
+// leave fullscreen behind our back (F11, Escape, the browser's own UI), and the
+// moment that happens Ctrl+W is the browser's again. Say so once, rather than
+// letting them find out by losing a tab mid-round.
+function setupFullscreenWatch() {
+  let wasLocked = false;
+  watchFullscreen((full) => {
+    if (full) {
+      wasLocked = keyboardLockSupported(window);
+      return;
+    }
+    if (wasLocked) {
+      wasLocked = false;
+      showToast('Tam ekrandan çıkıldı — klavye kilidi kapandı', 2400);
+    }
+  });
 }
 
 function toggleTuningPanel() {

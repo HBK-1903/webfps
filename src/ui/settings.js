@@ -2,6 +2,7 @@
 // payload can never wedge the game.
 
 import { DEFAULT_SETTINGS, SETTINGS_LIMITS } from '../core/config.js';
+import { mapIds, DEFAULT_MAP_ID } from '../core/maps/index.js';
 
 const KEY = 'sifirnokta.settings.v1';
 
@@ -30,7 +31,24 @@ export function sanitize(input) {
   out.fov = clamp(input.fov, SETTINGS_LIMITS.fov, DEFAULT_SETTINGS.fov);
   out.quality = SETTINGS_LIMITS.qualities.includes(input.quality) ? input.quality : DEFAULT_SETTINGS.quality;
   out.shake = Boolean(input.shake);
+  // Absent means "off"/default rather than false-y garbage: an old save file
+  // written before these existed must not come back as NaN sensitivity.
+  out.invertY = Boolean(input.invertY);
+  out.adsSensitivity = clamp(input.adsSensitivity, SETTINGS_LIMITS.adsSensitivity, DEFAULT_SETTINGS.adsSensitivity);
+  // The colour is validated against a known set, never passed through: it lands
+  // on a CSS custom property, and an arbitrary string there is not a config
+  // value, it is an injection point.
+  out.crosshairColor = SETTINGS_LIMITS.crosshairColors.includes(input.crosshairColor)
+    ? input.crosshairColor
+    : DEFAULT_SETTINGS.crosshairColor;
+  out.crosshairSize = Math.round(clamp(input.crosshairSize, SETTINGS_LIMITS.crosshairSize, DEFAULT_SETTINGS.crosshairSize));
+  out.crosshairGap = Math.round(clamp(input.crosshairGap, SETTINGS_LIMITS.crosshairGap, DEFAULT_SETTINGS.crosshairGap));
+  out.crosshairDot = input.crosshairDot === undefined ? DEFAULT_SETTINGS.crosshairDot : Boolean(input.crosshairDot);
   out.difficulty = ['easy', 'normal', 'hard'].includes(input.difficulty) ? input.difficulty : DEFAULT_SETTINGS.difficulty;
+  // Validated against the registry, not passed through: a save file from a build
+  // that shipped a map this one does not have must fall back rather than hand
+  // `createGame` an id it will reject.
+  out.map = mapIds().includes(input.map) ? input.map : DEFAULT_MAP_ID;
   return out;
 }
 

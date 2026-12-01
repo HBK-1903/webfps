@@ -21,6 +21,7 @@ const screens = [
   { id: 'controls-screen', name: 'Kontroller' },
   { id: 'pause-screen', name: 'Duraklatma' },
   { id: 'match-end-screen', name: 'Maç sonu' },
+  { id: 'scoreboard', name: 'Skor tablosu' },
 ];
 
 // Read axe's browser source directly: requiring the package in Node executes it

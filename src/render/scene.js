@@ -2,8 +2,9 @@
 // Nothing here changes game state; it only draws what the core reports.
 
 import * as THREE from 'three';
-import { MAP, MAP_BOXES } from '../core/map.js';
+import { getMap } from '../core/maps/index.js';
 import { MATCH } from '../core/config.js';
+import { SURFACE, LANE } from '../ui/palette.js';
 
 export const QUALITY = {
   low: { pixelRatio: 0.75, shadows: false, antialias: false, fog: 0.014, far: 130 },
@@ -24,17 +25,13 @@ export const QUALITY = {
 // The values below keep the same cool industrial identity (blue-grey steel,
 // warm timber crates) but give each surface enough albedo to show its own
 // shading, so lighting reads as lighting instead of as a black wall.
-const PALETTE = {
-  boundary: 0x3b4d57,
-  wall: 0x5d7480,
-  cover: 0x6d8591,
-  crate: 0x9c8460,
-  pillar: 0x6a808c,
-  center: 0x4e646e,
-  tower: 0x465a64,
-};
+// Pantone referanslı yüzeyler. Yukarıdaki uyarı hâlâ geçerli ve bu değerler
+// onu gözeterek üretildi: her yüzey bir Pantone tonunun taşıyıcısıdır ama
+// parlaklığı eski değerde sabitlenmiştir (sapma <= 1/255), böylece albedo
+// düzeltmesi korunur. `node tools/palette-check.mjs` bunu doğrular.
+const PALETTE = SURFACE;
 
-export function createScene(canvas, quality = 'medium') {
+export function createScene(canvas, quality = 'medium', map = getMap('facility')) {
   const q = QUALITY[quality] || QUALITY.medium;
   const renderer = new THREE.WebGLRenderer({
     canvas,
@@ -56,7 +53,7 @@ export function createScene(canvas, quality = 'medium') {
   // wall in shadow. A vertical gradient dome gives that area a horizon, and
   // matching the fog to the horizon colour makes distant geometry dissolve
   // into sky instead of into a black band. Both are cheap: one unlit dome.
-  const HORIZON = 0x2b3d47;
+  const HORIZON = 0x243a4c;
   scene.background = new THREE.Color(HORIZON);
   scene.fog = new THREE.FogExp2(HORIZON, q.fog);
   scene.add(makeSkyDome(q.far));
@@ -90,7 +87,7 @@ export function createScene(canvas, quality = 'medium') {
   }
   scene.add(sun);
 
-  const rim = new THREE.DirectionalLight(0x4fd1c5, 0.9);
+  const rim = new THREE.DirectionalLight(0x32becc, 0.9);
   rim.position.set(-22, 16, -20);
   scene.add(rim);
 
@@ -98,11 +95,33 @@ export function createScene(canvas, quality = 'medium') {
   // viewmodel/lights parented to it would never be rendered.
   scene.add(camera);
 
-  const world = buildWorld(scene, q);
+  const world = buildWorld(scene, q, map);
   const dynamic = new THREE.Group();
   scene.add(dynamic);
 
   return { renderer, scene, camera, sun, hemi, world, dynamic, quality, q };
+}
+
+/**
+ * Swap the playable world to another map without rebuilding the renderer.
+ *
+ * Rebuilding the whole renderer for a map change would throw away the WebGL
+ * context, the camera and every material, which is a visible hitch for no gain.
+ * The map is one `THREE.Group`, so it is removed and the new one built in its
+ * place; cameras, lights and the dynamic actor group are untouched.
+ *
+ * The old group's geometries are disposed explicitly. They are not shared with
+ * anything else (each box size gets its own BoxGeometry from a per-build cache),
+ * so leaving them would leak a few hundred kilobytes on every map change.
+ */
+export function setWorldMap(ctx, map) {
+  const old = ctx.world;
+  ctx.scene.remove(old.group);
+  for (const mesh of old.boxMeshes) mesh.geometry.dispose();
+  for (const mesh of old.boxMeshes) mesh.material.dispose();
+  const world = buildWorld(ctx.scene, ctx.q, map);
+  ctx.world = world;
+  return world;
 }
 
 export function applyQuality(ctx, quality) {
@@ -179,9 +198,9 @@ function makeSkyDome(far) {
   return dome;
 }
 
-function buildWorld(scene, q) {
+function buildWorld(scene, q, map) {
   const group = new THREE.Group();
-  const { x: sizeX, z: sizeZ } = MAP.size;
+  const { x: sizeX, z: sizeZ } = map.size;
 
   // Floor: dark deck with a subtle grid so movement reads clearly.
   const floorGeo = new THREE.PlaneGeometry(sizeX, sizeZ, 1, 1);
@@ -223,9 +242,9 @@ function buildWorld(scene, q) {
   // A bright stripe would become the most interesting thing on screen and pull
   // the eye away from the crosshair, which is the opposite of the goal.
   const LANE_STRIPS = [
-    { z: -13.5, color: 0x8a6a42 }, // north — warm
-    { z: 0, color: 0x6f7a52 }, // mid — brass/olive
-    { z: 13.5, color: 0x3f6a7d }, // south — cool
+    { z: -13.5, color: LANE.north }, // north — warm
+    { z: 0, color: LANE.mid }, // mid — brass/olive
+    { z: 13.5, color: LANE.south }, // south — cool
   ];
   for (const strip of LANE_STRIPS) {
     const lane = new THREE.Mesh(
@@ -254,7 +273,7 @@ function buildWorld(scene, q) {
   // geometry per box because sizes differ; box count is small (~40).
   const boxMeshes = [];
   const geoCache = new Map();
-  for (const b of MAP_BOXES) {
+  for (const b of map.boxes) {
     const key = `${b.w}|${b.h}|${b.d}`;
     let geo = geoCache.get(key);
     if (!geo) {
@@ -296,13 +315,13 @@ function buildWorld(scene, q) {
   }
 
   // Bright edging on the centre landmark for orientation.
-  const trimMat = new THREE.MeshBasicMaterial({ color: 0x4fd1c5, transparent: true, opacity: 0.55 });
+  const trimMat = new THREE.MeshBasicMaterial({ color: 0x32becc, transparent: true, opacity: 0.55 });
   const trim = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.12, 1.3), trimMat);
   trim.position.set(0, 9.25, 0);
   group.add(trim);
   const beacon = new THREE.Mesh(
     new THREE.CylinderGeometry(1.9, 1.9, 0.06, 12),
-    new THREE.MeshBasicMaterial({ color: 0x4fd1c5, transparent: true, opacity: 0.18 }),
+    new THREE.MeshBasicMaterial({ color: 0x32becc, transparent: true, opacity: 0.18 }),
   );
   beacon.position.set(0, 0.02, 0);
   group.add(beacon);

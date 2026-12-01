@@ -386,3 +386,93 @@ test('a saved "shake off" survives a reload and reaches the next match', async (
   assert.equal(stored.shake, false);
   assert.equal(errors.length, 0, `unexpected errors: ${errors.map(String).join(', ')}`);
 });
+
+// Browsers reserve a few Ctrl combos outright — Ctrl+W closes the tab and no
+// page script can preventDefault() it. Crouch used to live on Ctrl, so crouch-
+// walking forward quit the match. These tests pin the fix and the reasoning
+// behind it, because a future "helpful" refactor could easily put it back.
+
+test('crouch is C, and Ctrl never crouches', async () => {
+  const { window, errors } = bootApp();
+  installRaf(window);
+  await new Promise((r) => setTimeout(r, 30));
+
+  click(window, '[data-action="play"]');
+  click(window, '[data-difficulty="normal"]');
+  click(window, '[data-action="start-match"]');
+  const app = window.SIFIR_NOKTA__ || window.SIFIR_NOKTA;
+  assert.ok(app && app.game, 'maç başlamadı');
+
+  const keyDown = (code) => window.dispatchEvent(new window.KeyboardEvent('keydown', { code, bubbles: true, cancelable: true }));
+  const keyUp = (code) => window.dispatchEvent(new window.KeyboardEvent('keyup', { code, bubbles: true, cancelable: true }));
+  const crouchValue = () => app.game.input.crouch;
+
+  // Ctrl must not crouch: this is the bug that closed tabs.
+  keyDown('ControlLeft');
+  for (let i = 0; i < 20; i++) tick(window);
+  assert.equal(crouchValue(), false, 'Ctrl hâlâ çömeliyor — Ctrl+W sekmeyi kapatır');
+  keyUp('ControlLeft');
+
+  // C must crouch.
+  keyDown('KeyC');
+  for (let i = 0; i < 20; i++) tick(window);
+  assert.equal(crouchValue(), true, 'C çömelmiyor');
+  keyUp('KeyC');
+  for (let i = 0; i < 20; i++) tick(window);
+  assert.equal(crouchValue(), false, 'C bırakılınca çömelme sürüyor');
+
+  assert.equal(errors.length, 0, `unexpected errors: ${errors.map(String).join(', ')}`);
+});
+
+test('game keys swallow the browser default so shortcuts do not fire', async () => {
+  const { window, errors } = bootApp();
+  installRaf(window);
+  await new Promise((r) => setTimeout(r, 30));
+
+  click(window, '[data-action="play"]');
+  click(window, '[data-difficulty="normal"]');
+  click(window, '[data-action="start-match"]');
+
+  const press = (code) => {
+    const ev = new window.KeyboardEvent('keydown', { code, bubbles: true, cancelable: true });
+    window.dispatchEvent(ev);
+    return ev.defaultPrevented;
+  };
+
+  // Every held key the game owns must be swallowed, Space included: Space
+  // scrolls the page by default and would fight the HUD.
+  for (const code of ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyC', 'Space', 'ShiftLeft', 'ControlLeft']) {
+    assert.equal(press(code), true, `${code} tarayıcıya gitti (preventDefault yok)`);
+  }
+  // A key the game does not bind must stay untouched.
+  assert.equal(press('KeyM'), false, 'oyunun kullanmadığı tuşa dokunulmamalı');
+
+  assert.equal(errors.length, 0, `unexpected errors: ${errors.map(String).join(', ')}`);
+});
+
+// Fullscreen + Keyboard Lock is the only sanctioned way to get Ctrl+W back from
+// the browser. jsdom has neither API, so what is testable here is the wiring:
+// the key is bound, the button exists, and a browser that refuses nothing
+// crashes. The API contract itself is covered in tests/fullscreen.test.js.
+
+test('F10 toggles fullscreen and the refused case is handled', async () => {
+  const { window, errors } = bootApp();
+  installRaf(window);
+  await new Promise((r) => setTimeout(r, 30));
+
+  // jsdom has no requestFullscreen; the game must report and carry on.
+  const key = (code) =>
+    window.dispatchEvent(new window.KeyboardEvent('keydown', { code, bubbles: true, cancelable: true }));
+  key('F10');
+  await new Promise((r) => setTimeout(r, 20));
+  assert.ok(!window.document.fullscreenElement, 'jsdom tam ekran vermemeli');
+  assert.equal(errors.length, 0, `reddedilen tam ekran çökmemeli: ${errors.map(String).join(', ')}`);
+
+  // The settings screen offers it as a button too.
+  click(window, '[data-action="settings"]');
+  const btn = window.document.querySelector('[data-action="toggle-fullscreen"]');
+  assert.ok(btn, 'tam ekran düğmesi yok');
+  btn.dispatchEvent(new window.MouseEvent('click', { bubbles: true, button: 0 }));
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(errors.length, 0, `düğme çökmemeli: ${errors.map(String).join(', ')}`);
+});

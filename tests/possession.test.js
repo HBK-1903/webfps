@@ -8,8 +8,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { createGame, updateGame, possessTeammate, hudState, restartMatch } from '../src/core/game.js';
+import { createGame, updateGame, possessTeammate, hudState, restartMatch, addLookInput } from '../src/core/game.js';
+import { sanitize } from '../src/ui/settings.js';
 import { resetActorIds } from '../src/core/actor.js';
+import { registerDamage } from '../src/core/match.js';
 
 function freshGame(seed = 21) {
   resetActorIds();
@@ -278,4 +280,113 @@ test('the same seed produces the same effects, not just the same score', () => {
   assert.ok(a.sparks && a.sparks.length > 0, 'hiç kıvılcım üretilmedi');
   assert.deepEqual(a.marks, b.marks, 'kurşun izleri deterministik değil');
   assert.deepEqual(a.sparks, b.sparks, 'kıvılcımlar deterministik değil (Math.random sızmış)');
+});
+
+// ── scoreboard roster ───────────────────────────────────────────────────────
+// Tab opens a scoreboard with kills and deaths for both teams. That is public
+// information, but coordinates are not: the enemy roster must never carry a
+// position, or a held key becomes a wall hack. `teamMates` already exposes ally
+// positions for the minimap; `roster` is the one that must stay clean.
+
+test('the roster carries kills and deaths for both teams', () => {
+  const game = freshGame(31);
+  const state = hudState(game);
+  assert.equal(state.roster.A.length, 5);
+  assert.equal(state.roster.B.length, 5);
+  for (const row of [...state.roster.A, ...state.roster.B]) {
+    assert.equal(typeof row.kills, 'number');
+    assert.equal(typeof row.deaths, 'number');
+    assert.equal(typeof row.alive, 'boolean');
+    assert.equal(typeof row.name, 'string');
+  }
+  // The player is marked so the scoreboard can highlight their row.
+  assert.equal(state.roster.A.filter((r) => r.isPlayer).length, 1);
+});
+
+test('the enemy roster never leaks a position', () => {
+  const game = freshGame(32);
+  run(game, 3); // let bots move so a leaked coordinate would be non-zero
+  const state = hudState(game);
+  const enemy = JSON.stringify(state.roster.B);
+  for (const field of ['x', 'z', 'yaw', 'pitch']) {
+    assert.ok(!enemy.includes(`"${field}"`), `düşman listesi ${field} alanı içeriyor: ${enemy}`);
+  }
+  // Allies may carry positions (the minimap needs them); enemies may not.
+  assert.deepEqual(Object.keys(state.roster.B[0]).sort(), ['alive', 'deaths', 'id', 'isPlayer', 'kills', 'name']);
+});
+
+test('kills shown on the scoreboard are the real ones', () => {
+  const game = freshGame(33);
+  const killer = teammates(game)[0];
+  const victim = game.match.actors.find((a) => a.team !== killer.team);
+  registerDamage(game.match, killer, victim, { killed: true, healthLost: 100, headshot: false });
+  run(game, 0.05);
+  const state = hudState(game);
+  const row = [...state.roster.A, ...state.roster.B].find((r) => r.id === killer.id);
+  assert.equal(row.kills, 1, 'öldürme skor tablosuna yansımadı');
+  const dead = [...state.roster.A, ...state.roster.B].find((r) => r.id === victim.id);
+  assert.equal(dead.deaths, 1);
+  assert.equal(dead.alive, false);
+});
+
+// ── aim settings ────────────────────────────────────────────────────────────
+// invertY and an ADS sensitivity multiplier are standard in every web shooter,
+// and both are easy to wire up in a way that looks right and does nothing. The
+// tests drive the real entry point and read the camera pitch.
+
+test('invertY flips the vertical axis and nothing else', () => {
+  const down = freshGame(41);
+  addLookInput(down, 0, 100, 1.0, { invertY: false });
+  const pitchNormal = down.pc.pitch;
+
+  const inv = freshGame(41);
+  addLookInput(inv, 0, 100, 1.0, { invertY: true });
+  const pitchInverted = inv.pc.pitch;
+
+  assert.ok(Math.abs(pitchNormal) > 0.01, 'normal bakış hiç pitch değiştirmedi');
+  assert.ok(Math.abs(pitchInverted + pitchNormal) < 1e-9, `ters çevirme simetrik değil: ${pitchNormal} vs ${pitchInverted}`);
+
+  // Yatay eksen etkilenmemeli.
+  const a = freshGame(41);
+  addLookInput(a, 100, 0, 1.0, { invertY: false });
+  const b = freshGame(41);
+  addLookInput(b, 100, 0, 1.0, { invertY: true });
+  assert.ok(Math.abs(a.pc.yaw - b.pc.yaw) < 1e-9, 'invertY yatay ekseni de değiştirdi');
+});
+
+test('the ADS multiplier only applies while aiming down sights', () => {
+  const hip = freshGame(42);
+  addLookInput(hip, 100, 0, 1.0, { adsSensitivity: 0.5 });
+  const hipYaw = Math.abs(hip.pc.yaw);
+
+  const ads = freshGame(42);
+  ads.pc.ads = true;
+  addLookInput(ads, 100, 0, 1.0, { adsSensitivity: 0.5 });
+  const adsYaw = Math.abs(ads.pc.yaw);
+
+  assert.ok(hipYaw > 0, 'nişansız bakış hiç dönmedi');
+  assert.ok(adsYaw > 0, 'nişanlı bakış hiç dönmedi');
+  // 0.5 must mean half the movement, not "slower by some amount".
+  assert.ok(Math.abs(adsYaw / hipYaw - 0.5) < 1e-6, `çarpan uygulanmadı: ${adsYaw / hipYaw}`);
+});
+
+test('a multiplier of 1 leaves aiming down sights unchanged', () => {
+  const hip = freshGame(43);
+  addLookInput(hip, 80, 40, 1.0, { adsSensitivity: 1 });
+  const ads = freshGame(43);
+  ads.pc.ads = true;
+  addLookInput(ads, 80, 40, 1.0, { adsSensitivity: 1 });
+  assert.ok(Math.abs(hip.pc.yaw - ads.pc.yaw) < 1e-9);
+  assert.ok(Math.abs(hip.pc.pitch - ads.pc.pitch) < 1e-9);
+});
+
+test('old save files without the new settings still load', () => {
+  // Written before invertY/adsSensitivity existed.
+  const old = sanitize({ sensitivity: 2, volume: 0.4, quality: 'low', shake: false, fov: 90, difficulty: 'hard' });
+  assert.equal(old.invertY, false);
+  assert.equal(old.adsSensitivity, 0.7);
+  assert.ok(Number.isFinite(old.sensitivity));
+  // And garbage is clamped rather than trusted.
+  assert.equal(sanitize({ adsSensitivity: 99 }).adsSensitivity, 1.5);
+  assert.equal(sanitize({ adsSensitivity: -5 }).adsSensitivity, 0.3);
 });

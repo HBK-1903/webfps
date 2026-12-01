@@ -149,11 +149,11 @@ async function main() {
   await page.waitForTimeout(4000);
   await key('ShiftLeft', false);
   await key('KeyW', false);
-  await key('ControlLeft', true);
+  await key('KeyC', true);
   await key('KeyW', true);
   await page.waitForTimeout(4000);
   await key('KeyW', false);
-  await key('ControlLeft', false);
+  await key('KeyC', false);
 
   // Fire a burst so the ammo is spent and a reload is even possible.
   await page.evaluate(() => {

@@ -368,7 +368,7 @@ test('the death report is shown long enough to read', () => {
 // because the values never reached `hudState`. These tests assert the contract
 // between the simulation and the HUD, which is the seam that broke.
 
-import { createGame, updateGame, hudState } from '../src/core/game.js';
+import { createGame, updateGame, hudState, cycleSpectateTarget } from '../src/core/game.js';
 import { resetActorIds } from '../src/core/actor.js';
 import { registerDamage } from '../src/core/match.js';
 
@@ -473,6 +473,46 @@ test('the death report never renders a weapon from the wrong actor', () => {
   const foe = killPlayer(game);
   const state = hudState(game);
   assert.equal(state.deathInfo.killer.id, foe.id, 'rapor yanlış katili gösteriyor');
+});
+
+test('a teammate dying in the same tick does not blank the death report', () => {
+  // `match.lastDeath` is a single slot on the match, overwritten by every kill.
+  // `registerDamage` writes it, but the death *event* is only drained on the
+  // next tick — and between those two moments another actor can die. When that
+  // happened, the report read a `lastDeath` belonging to somebody else, found
+  // `victimId !== player.id`, gave up and rendered "BİLİNMİYOR" with no weapon
+  // and a distance of 0 — for a death it had witnessed perfectly well.
+  //
+  // It is rare in a 60 fps client (one tick of window) and common on the arena
+  // map, where squads wipe each other in the same burst of fire.
+  const game = liveGame();
+  // A few ticks so the killcam buffer and the match clock are real, but no
+  // `updateGame` between the two deaths — that is the whole point. `killPlayer`
+  // cannot be used here: it drains the events, which closes the window.
+  for (let t = 0; t < 1.5; t += 1 / 60) updateGame(game, 1 / 60);
+  const foe = game.match.actors.find((a) => a.team !== game.player.team && a.alive);
+  foe.x = game.player.x + 6;
+  foe.z = game.player.z;
+  registerDamage(game.match, foe, game.player, {
+    healthLost: game.player.health,
+    killed: true,
+  });
+  // Same tick, before `updateGame` drains the events: a bot from the player's
+  // own team dies to an enemy.
+  const mate = game.match.actors.find(
+    (a) => a.team === game.player.team && a !== game.player && a.alive,
+  );
+  const other = game.match.actors.find((a) => a.team !== game.player.team && a.alive && a !== foe);
+  assert.ok(mate && other, 'the scenario needs a mate and a second enemy alive');
+  registerDamage(game.match, other, mate, { healthLost: 999, killed: true });
+
+  updateGame(game, 1 / 60);
+  const state = hudState(game);
+  assert.ok(state.deathInfo, 'the death report was dropped entirely');
+  assert.notEqual(state.deathInfo.killer.name, 'BİLİNMİYOR', `killer name: ${state.deathInfo.killer.name}`);
+  assert.equal(state.deathInfo.killer.id, foe.id, 'the report names the wrong killer');
+  assert.ok(state.deathInfo.killer.weapon, 'the weapon line is empty');
+  assert.ok(state.deathInfo.killer.distance > 0, 'the distance is zero');
 });
 
 // ── killcam framing ─────────────────────────────────────────────────────────
@@ -669,3 +709,103 @@ test('holding a movement key does not cancel the killcam', () => {
   assert.notEqual(game.spectate.mode, 'free', 'hareket tuşu killcam iptal etti');
   assert.ok(game.spectate.cam, 'killcam kamerası kurulmadı');
 });
+
+test('free flight survives a missing camera after the killcam hands over', () => {
+  // The arena runs hit `Cannot read properties of null (reading 'yaw')` roughly
+  // one run in three. The frame that throws is `freeCameraStep` reading
+  // `camera.yaw` (src/core/deathcam.js:248) with a null camera. It kills the
+  // render loop, so the two checks *after* it failed with unrelated messages.
+  //
+  // The sequence, all inside one tick of `updateSpectate`:
+  //   1. `mode` is already `'free'` -- `enterSpectate` detaches to a free camera
+  //      when there is no living teammate left to follow;
+  //   2. the killcam reaches its last frame and hands the camera over by
+  //      setting `sp.cam = null`, so the first spectate frame does not jump;
+  //   3. execution leaves the killcam branch, `mode` is still `'free'`, and the
+  //      free-flight branch reads `sp.cam.yaw`.
+  //
+  // Reproducing it needs usable footage (`killcamUsable` wants at least half of
+  // `killcam.seconds`), which is why the earlier attempts at this test never
+  // reached the throwing branch: without footage the replay never starts.
+  const game = createGame({ difficulty: 'normal', seed: 91 });
+  game.match.phase = 'live';
+  game.match.phaseTime = 0;
+  game.paused = false;
+  for (let i = 0; i < 150; i++) updateGame(game, 1 / 60);
+
+  const foe = game.match.actors.find((a) => a.team !== game.player.team);
+  foe.x = game.player.x + 8;
+  foe.z = game.player.z;
+  registerDamage(game.match, foe, game.player, { healthLost: 999, killed: true });
+  updateGame(game, 1 / 60);
+
+  const sp = game.spectate;
+  const kb = game.killcamPlayback;
+  assert.equal(game.player.alive, false);
+  assert.ok(kb && !kb.done, 'the killcam needs footage to replay');
+
+  // Nobody left to follow, and the replay is one tick from its last frame.
+  sp.mode = 'free';
+  sp.targetId = null;
+  kb.t = kb.end - 1e-6;
+
+  assert.doesNotThrow(
+    () => updateGame(game, 1 / 60),
+    'the killcam hand-off must not leave free flight with a null camera',
+  );
+  assert.equal(kb.done, true, 'the replay should have reached its last frame');
+  assert.ok(sp.cam, 'the hand-off must hand over a camera, not null');
+  assert.ok(Number.isFinite(sp.cam.yaw), 'the free camera needs a finite yaw');
+
+  // And it keeps flying afterwards rather than throwing on the next tick.
+  sp.cam = null;
+  game.input.forward = 1;
+  assert.doesNotThrow(() => {
+    for (let i = 0; i < 10; i++) updateGame(game, 1 / 60);
+  }, 'free flight must recover a camera it lost');
+  assert.ok(sp.cam && Number.isFinite(sp.cam.yaw));
+});
+
+
+test('Q/E keep cycling after leaving free flight', () => {
+  // Regression: `cycleSpectateTarget` passed `null` as the current target when
+  // re-attaching from free flight, so the "nothing selected yet" branch ran on
+  // every press and the cycle restarted from the first teammate each time.
+  //
+  // The detach keeps `sp.targetId` on purpose (`enterSpectate` only clears it
+  // when it detaches; free flight itself does not), so the state to reproduce is
+  // "free mode, a remembered target". Resetting the id to null instead — as the
+  // first version of this test did — made both the broken and the fixed code
+  // start from the same place, and the test passed against the bug.
+  const game = createGame({ difficulty: 'normal', seed: 17 });
+  for (const a of game.match.actors) {
+    if (a.team !== game.player.team) a.alive = false;
+  }
+  const mates = game.match.actors
+    .filter((a) => a.team === game.player.team && a !== game.player)
+    .sort((a, b) => a.id - b.id);
+  assert.ok(mates.length >= 3, `need at least three teammates, got ${mates.length}`);
+  for (const a of mates) {
+    a.alive = true;
+    a.health = 100;
+  }
+
+  // Free flight, still remembering the second teammate.
+  const remembered = mates[1].id;
+  game.spectate.mode = 'free';
+  game.spectate.locked = false;
+  game.spectate.targetId = remembered;
+
+  const first = cycleSpectateTarget(game, 1);
+  assert.equal(game.spectate.mode, 'follow', 'the first press re-attaches to follow');
+  assert.notEqual(first, remembered, 'E must step forward from the remembered target');
+  assert.equal(first, mates[2].id, `E should land on the next teammate, got ${first}`);
+
+  const second = cycleSpectateTarget(game, 1);
+  assert.notEqual(second, first, 'and it must keep advancing');
+  assert.equal(second, mates[3] ? mates[3].id : mates[0].id);
+
+  const back = cycleSpectateTarget(game, -1);
+  assert.equal(back, first, 'Q steps back to where we were');
+});
+
