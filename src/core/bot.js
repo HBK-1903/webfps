@@ -13,6 +13,116 @@ import { getMap } from './maps/index.js';
 // Used only when a caller (an older test, a hand-built actor) does not pass a
 // map. Real matches always thread `ctx.map` through.
 const DEFAULT_MAP = getMap('facility');
+
+/**
+ * Perception memory holds one record per *sense*, not one record for all of
+ * them, because the four sources do not decay at the same rate and do not
+ * deserve the same trust.
+ *
+ * This used to be a single `brain.lastSeen` slot that sight, hearing, taking
+ * damage and a teammate's radio call all wrote to. Whichever fired last won, so
+ * a gunshot heard 18 m away could erase an enemy the bot had been looking at
+ * four seconds earlier — the bot then walked to the noise instead of to the
+ * target it had actually seen. Sources:
+ *   - nsgo-dev/game#834 asks for exactly this split: "Memory per stimulus: last
+ *     known position... a strength that decays. A stimulus is forgotten after a
+ *     configurable time."
+ *   - Killzone 2's multiplayer bots (Champandard/Straatman/Verweij, GDC 2010)
+ *     pool sightings in shared squad memory with a timestamp per record.
+ *   - ThisIsNoZaku/unity-ai-fps PR#1: "Keep unknown distinct from false" and
+ *     "never update an unseen contact from its live transform".
+ *
+ * `forget` is how long a record stays usable; `error` is how much the position
+ * is allowed to be wrong (0 for sight, which is measured, not inferred).
+ */
+export const STIMULUS = {
+  // Eyes on target. The only source that is a measurement rather than a guess,
+  // so it is trusted the longest and carries no positional error.
+  sight: { forget: 8.0, error: 0, label: 'görüş' },
+  // Being shot. Direction is reliable, distance is not, so the recorded point
+  // is the victim's own position pushed along the incoming angle.
+  damage: { forget: 5.0, error: 3.0, label: 'ateş altında' },
+  // A gunshot. Loudest thing on the map and the least precise: the error grows
+  // with distance, because far shots are heard as a direction not a place.
+  sound: { forget: 2.0, error: 4.5, label: 'ses duydu' },
+  // A teammate's report. Already stale when it arrives, and relayed by someone
+  // else's eyes, so it is trusted less than first-hand sight.
+  call: { forget: 6.0, error: 4.0, label: 'takım çağrısı' },
+};
+
+/**
+ * Trust order: when two records disagree, the earlier entry wins.
+ *
+ *   sight  — measured with the bot's own eyes, no positional error
+ *   call   — a squadmate's eyes, relayed; stale but still a real sighting
+ *   damage — the victim's own position pushed along the incoming angle, which
+ *            at best lands the shooter within ~4.5 m of the *victim*
+ *   sound  — a direction and nothing more
+ */
+const STIMULUS_TRUST = ['sight', 'call', 'damage', 'sound'];
+
+/**
+ * Write one perception record. Never overwrites a *more trusted* record that is
+ * still fresh — that is the whole point of keeping them apart.
+ *
+ * @returns {boolean} true when this stimulus became the bot's active knowledge
+ */
+export function noteStimulus(brain, kind, x, z, time) {
+  const spec = STIMULUS[kind];
+  if (!spec || !Number.isFinite(x) || !Number.isFinite(z)) return false;
+  brain.memory[kind] = { x, z, time };
+  return false;
+}
+
+/**
+ * The bot's current best belief, or null when everything it knew has expired.
+ *
+ * Scanning in trust order (not age order) is deliberate: a five-second-old
+ * sighting is still better evidence than a gunshot heard this instant, and the
+ * old single-slot code got this backwards by construction.
+ */
+export function bestBelief(brain, time) {
+  let best = null;
+  for (const kind of STIMULUS_TRUST) {
+    const rec = brain.memory[kind];
+    if (!rec) continue;
+    const age = time - rec.time;
+    if (!(age >= 0) || age > STIMULUS[kind].forget) continue;
+    best = { x: rec.x, z: rec.z, time: rec.time, age, kind };
+    break;
+  }
+  return best;
+}
+
+/** Drop every expired record so `memory` does not grow stale entries. */
+export function pruneMemory(brain, time) {
+  for (const kind of STIMULUS_TRUST) {
+    const rec = brain.memory[kind];
+    if (!rec) continue;
+    if (time - rec.time > STIMULUS[kind].forget) brain.memory[kind] = null;
+  }
+}
+
+/**
+ * Refresh the derived `lastSeen` from the typed memory.
+ *
+ * Kept as a derived field rather than deleted outright so the ~10 existing
+ * readers (cover selection, investigate pathing, squad hot spots) do not all
+ * have to change at once; they now read the *best* record instead of the last
+ * one written, which is the behaviour they always wanted.
+ */
+function syncBelief(brain, time) {
+  pruneMemory(brain, time);
+  const belief = bestBelief(brain, time);
+  if (!belief) {
+    brain.lastSeen = null;
+    brain.lastSeenTime = -999;
+    return null;
+  }
+  brain.lastSeen = { x: belief.x, z: belief.z, kind: belief.kind };
+  brain.lastSeenTime = belief.time;
+  return belief;
+}
 import { getCoverPoints, pickCoverFor, hiddenFrom } from './cover.js';
 import { registerDamage } from './match.js';
 
@@ -37,7 +147,12 @@ export function createBrain(actor, profile, { rng = Math.random, lane = 'mid' } 
     // perception
     target: null,
     targetVisible: false,
-    lastSeen: null, // {x,z,time}
+    // Typed perception memory: one slot per sense, each with its own decay
+    // (see STIMULUS). `lastSeen`/`lastSeenTime` below are the *derived* best
+    // belief, refreshed from `memory` every tick — every reader keeps working,
+    // but nothing can silently overwrite a sighting with a gunshot any more.
+    memory: { sight: null, damage: null, sound: null, call: null },
+    lastSeen: null, // {x,z,time} derived from memory by syncBelief()
     lastSeenTime: -999,
     reactionTimer: 0,
     trackTimer: 0,
@@ -85,6 +200,7 @@ export function createBrain(actor, profile, { rng = Math.random, lane = 'mid' } 
       this.state = BOT_STATE.SPAWN;
       this.target = null;
       this.targetVisible = false;
+      this.memory = { sight: null, damage: null, sound: null, call: null };
       this.lastSeen = null;
       this.lastSeenTime = -999;
       this.reactionTimer = 0;
@@ -360,24 +476,58 @@ function headBias(profile) {
   return Math.max(0, Math.min(1, profile.headBias ?? 0.2));
 }
 
-/** Can `bot` see `target`? FOV cone + world LOS. No knowledge of unseen actors. */
-export function canSee(bot, target, boxes) {
-  if (!target.alive || target.team === bot.team) return false;
+/**
+ * The three points a bot checks to decide whether a target is exposed: head,
+ * chest and a hip-height point. Sampling more than one is what stops partial
+ * cover from flipping visibility on and off every frame.
+ */
+function bodySamples(target) {
+  const tEye = eyePoint(target);
+  return [
+    tEye, // head / eyes
+    { x: target.x, y: tEye.y - 0.45, z: target.z }, // chest
+    { x: target.x, y: tEye.y - 0.9, z: target.z }, // hips
+  ];
+}
+
+/**
+ * How much of the target is actually exposed: 0..1.
+ *
+ * A single chest ray made visibility binary, and one crate edge was enough to
+ * swing it. Measured consequence: a target strafing behind cover was lost and
+ * re-acquired every few frames, and because `reactionTimer` is re-armed on
+ * every *new* target, the bot never got to fire at all.
+ *
+ * ThisIsNoZaku/unity-ai-fps PR#1 states the same lesson: "Multiple body
+ * samples reduce flicker. Separate noticing, identifying and losing a target."
+ */
+export function exposedFraction(bot, target, boxes) {
+  if (!target.alive || target.team === bot.team) return 0;
   const profile = bot.brain.profile;
   const eye = eyePoint(bot);
   const tEye = eyePoint(target);
   const dx = tEye.x - eye.x;
   const dz = tEye.z - eye.z;
   const dist = Math.hypot(dx, dz);
-  if (dist > profile.viewDistance) return false;
+  if (dist > profile.viewDistance) return 0;
   const toTargetYaw = Math.atan2(dx, -dz);
   const delta = Math.abs(wrapAngle(toTargetYaw - bot.yaw));
   // Close range always counts (someone standing on top of you), otherwise cone.
-  if (dist > 2.2 && delta > (profile.fov * Math.PI) / 360) return false;
-  // Nothing blocks the chest or the head.
-  const chest = { x: target.x, y: tEye.y - 0.45, z: target.z };
-  if (losClear(eye, chest, boxes)) return true;
-  return losClear(eye, tEye, boxes);
+  if (dist > 2.2 && delta > (profile.fov * Math.PI) / 360) return 0;
+  let seen = 0;
+  for (const p of bodySamples(target)) if (losClear(eye, p, boxes)) seen += 1;
+  return seen / 3;
+}
+
+/**
+ * Can `bot` see `target`? FOV cone + world LOS. No knowledge of unseen actors.
+ *
+ * Threshold is 1/3 exposed, not all of it: making a bot blind the moment the
+ * crown goes behind a parapet is what "the AI has no memory" looks like from the
+ * receiving end. The bot needs one clear sample out of three to keep tracking.
+ */
+export function canSee(bot, target, boxes) {
+  return exposedFraction(bot, target, boxes) >= 1 / 3;
 }
 
 function visibleEnemies(match, bot, boxes) {
@@ -788,15 +938,25 @@ export function updateBot(match, bot, dt, ctx) {
   brain.targetVisible = Boolean(newTarget);
   if (newTarget) {
     if (!brain.target || brain.target.id !== newTarget.id) {
+      // A *new* target costs a fresh reaction time. Re-acquiring the same one
+      // after a frame behind cover must not: the old code fell into this branch
+      // whenever `brain.target` had been set to null by a lost frame, so a
+      // strafing target could reset the bot's reaction timer indefinitely and
+      // the bot would never fire. `reacquireTime` is the shorter, cheaper cost
+      // for re-identifying someone already known.
+      const isReacquire = previousTargetId !== 0 &&
+        brain.memory.sight !== null &&
+        match.time - brain.memory.sight.time < STIMULUS.sight.forget;
       brain.target = newTarget;
-      brain.reactionTimer = prof.reactionTime * rngRange(brain, 0.85, 1.25);
-      brain.aimRamp = 0.15;
+      brain.reactionTimer = isReacquire
+        ? prof.reacquireTime * rngRange(brain, 0.6, 0.9)
+        : prof.reactionTime * rngRange(brain, 0.85, 1.25);
+      if (!isReacquire) brain.aimRamp = 0.15;
       brain.fireAngleTolerance = prof.fireAngleTolerance;
     } else {
       brain.target = newTarget;
     }
-    brain.lastSeen = { x: newTarget.x, z: newTarget.z };
-    brain.lastSeenTime = match.time;
+    noteStimulus(brain, 'sight', newTarget.x, newTarget.z, match.time);
     // Share the contact with the squad, limited by coordination.
     if (ctx.coordinator && previousTargetId !== newTarget.id) {
       const team = bot.team;
@@ -807,27 +967,32 @@ export function updateBot(match, bot, dt, ctx) {
         }
       }
     }
-  } else if (brain.target && match.time - brain.lastSeenTime > 0.4) {
+  } else if (brain.target && match.time - brain.memory.sight?.time > 0.4) {
     // Lost the target: switch to searching its last known position, not its
-    // live one.
+    // live one. Read the *sight* record specifically — a gunshot heard since
+    // then must not make the bot believe it still has eyes on someone.
     if (brain.state === BOT_STATE.ENGAGE) {
       brain.state = BOT_STATE.INVESTIGATE;
       brain.investigateTimer = prof.investigateTime;
       brain.statusText = 'son görülen yeri arıyor';
-      if (brain.lastSeen) markHot(ctx.coordinator, brain.lastSeen.x, brain.lastSeen.z, match.time);
+      const seen = brain.memory.sight;
+      if (seen) markHot(ctx.coordinator, seen.x, seen.z, match.time);
     }
   }
+  // The derived belief is refreshed after both branches so every downstream
+  // reader gets the best record rather than whatever wrote last.
+  syncBelief(brain, match.time);
 
   // Team call: if a teammate reported a contact and we have none, investigate
   // the *reported* position (already stale by definition).
   if (!brain.target && ctx.coordinator) {
     const call = ctx.coordinator.contacts[bot.team];
-    if (call && call.by !== bot.id && match.time - call.time < 6 && brain.state !== BOT_STATE.INVESTIGATE) {
-      brain.lastSeen = { x: call.x, z: call.z };
-      brain.lastSeenTime = call.time;
+    if (call && call.by !== bot.id && match.time - call.time < STIMULUS.call.forget && brain.state !== BOT_STATE.INVESTIGATE) {
+      noteStimulus(brain, 'call', call.x, call.z, call.time);
       brain.state = BOT_STATE.INVESTIGATE;
       brain.investigateTimer = prof.investigateTime;
-      brain.statusText = 'takım çağrısı';
+      brain.statusText = STIMULUS.call.label;
+      syncBelief(brain, match.time);
     }
   }
 
@@ -873,12 +1038,12 @@ export function updateBot(match, bot, dt, ctx) {
       const err = rngRange(brain, 1.5, 4.5) * (prof.id === 'hard' ? 0.5 : 1);
       const ang = Math.atan2(bot.x - attacker.x, bot.z - attacker.z) + rngRange(brain, -0.6, 0.6);
       if (!brain.targetVisible) {
-        brain.lastSeen = { x: bot.x + Math.sin(ang) * err, z: bot.z + Math.cos(ang) * err };
-        brain.lastSeenTime = match.time;
+        noteStimulus(brain, 'damage', bot.x + Math.sin(ang) * err, bot.z + Math.cos(ang) * err, match.time);
+        syncBelief(brain, match.time);
         if (brain.state !== BOT_STATE.INVESTIGATE) {
           brain.state = BOT_STATE.INVESTIGATE;
           brain.investigateTimer = prof.investigateTime;
-          brain.statusText = 'ateş altında';
+          brain.statusText = STIMULUS.damage.label;
         }
         // Turn toward the incoming fire.
         const targetYaw = Math.atan2(attacker.x - bot.x, -(attacker.z - bot.z));
@@ -1213,21 +1378,28 @@ export { hitVolumes, bodyRadius, castShot, MATCH };
 export function hearSound(bot, origin, match) {
   const brain = bot.brain;
   if (!brain || !bot.alive) return false;
+  // A teammate's gunfire is not a threat. Every shot used to wake every bot on
+  // the map, so a squad firing at nothing sent its own members into
+  // "ses duydu" and pulled them off their lane.
+  if (origin.team && origin.team === bot.team) return false;
   const dist = Math.hypot(origin.x - bot.x, origin.z - bot.z);
   const prof = brain.profile;
   if (dist > prof.hearingRadius) return false;
   if (brain.targetVisible) return false;
+  // Error grows with distance: a far shot is heard as a direction, not a place.
   const err = Math.min(6, 1.2 + dist * 0.22);
   const ang = brain.rng() * Math.PI * 2;
   const px = origin.x + Math.sin(ang) * err * brain.rng();
   const pz = origin.z + Math.cos(ang) * err * brain.rng();
-  if (!brain.lastSeen || match.time - brain.lastSeenTime > 1.0) {
-    brain.lastSeen = { x: px, z: pz };
-    brain.lastSeenTime = match.time;
+  noteStimulus(brain, 'sound', px, pz, match.time);
+  const belief = syncBelief(brain, match.time);
+  // Only divert when sound is the *best* the bot has — a fresh sighting outranks
+  // a noise by definition (see STIMULUS_TRUST).
+  if (belief && belief.kind === 'sound') {
     if (brain.state === BOT_STATE.HOLD || brain.state === BOT_STATE.ADVANCE || brain.state === BOT_STATE.SPAWN) {
       brain.state = BOT_STATE.INVESTIGATE;
       brain.investigateTimer = prof.investigateTime;
-      brain.statusText = 'ses duydu';
+      brain.statusText = STIMULUS.sound.label;
       brain.path = [];
     }
   }

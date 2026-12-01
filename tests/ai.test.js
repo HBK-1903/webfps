@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createBrain, canSee, updateBot, hearSound, BOT_STATE, createCoordinator, assignLanes, callForHelp, latestHelp } from '../src/core/bot.js';
+import { createBrain, canSee, exposedFraction, updateBot, hearSound, BOT_STATE, createCoordinator, assignLanes, callForHelp, latestHelp, STIMULUS, noteStimulus, bestBelief, pruneMemory } from '../src/core/bot.js';
 import { createMatch, startMatch, PHASE, updateMatch } from '../src/core/match.js';
 import { createActor, resetActorIds } from '../src/core/actor.js';
 import { MAP_AABBS } from '../src/core/map.js';
@@ -545,4 +545,151 @@ test('help calls never leak enemy positions', () => {
   assert.deepEqual(Object.keys(call).sort(), ['by', 'team', 'time', 'x', 'z']);
   assert.equal(call.x, ally.x);
   assert.equal(call.z, ally.z);
+});
+
+// --- typed perception memory ------------------------------------------------
+//
+// These four sources used to share one `lastSeen` slot, so whichever fired last
+// won. The measurements that motivated the split are in tools/ai-audit.mjs.
+
+test('a gunshot does not erase a live sighting', () => {
+  // The bug: `hearSound` wrote `lastSeen` unconditionally, so a shot heard 18 m
+  // away in the middle of a firefight moved the bot's belief away from the
+  // enemy it was looking at. The bot then walked off mid-contact.
+  const { match, bot, target } = makeDuel('normal');
+  updateBot(match, bot, 1 / 60, { grid, boxes: MAP_AABBS, coordinator: createCoordinator() });
+  assert.equal(bot.brain.targetVisible, true, 'duel must start with eyes on target');
+  const seenAt = { ...bot.brain.memory.sight };
+  assert.ok(seenAt, 'sighting must be recorded');
+
+  // A loud shot from the far side of the map.
+  match.time += 0.2;
+  const origin = { x: -24, z: 18, team: 'A' };
+  hearSound(bot, origin, match);
+
+  // Sight is still the bot's best belief, at the target, not at the noise.
+  assert.equal(bot.brain.lastSeen.kind, 'sight', 'a noise must not outrank a sighting');
+  assert.ok(
+    Math.hypot(bot.brain.lastSeen.x - target.x, bot.brain.lastSeen.z - target.z) < 0.01,
+    'belief must stay on the visible target',
+  );
+});
+
+test('each stimulus forgets at its own rate', () => {
+  // One shared decay is the reason a bot either forgot a fight instantly or
+  // chased a footstep for ten seconds. The four rates must be distinct and
+  // ordered sight > call > damage > sound.
+  assert.ok(STIMULUS.sight.forget > STIMULUS.call.forget, 'sight must outlive a relayed call');
+  assert.ok(STIMULUS.call.forget > STIMULUS.damage.forget, 'a call must outlive a guess from damage');
+  assert.ok(STIMULUS.damage.forget > STIMULUS.sound.forget, 'damage must outlive a noise');
+
+  const bot = createActor({ team: 'B', name: 'BOT', index: 0 });
+  bot.brain = createBrain(bot, DIFFICULTY.normal, { rng: mulberry32(5), lane: 'north' });
+  const brain = bot.brain;
+  noteStimulus(brain, 'sound', 10, 10, 0);
+  noteStimulus(brain, 'damage', 20, 20, 0);
+  noteStimulus(brain, 'call', 30, 30, 0);
+  noteStimulus(brain, 'sight', 40, 40, 0);
+
+  // At t=3 the noise is gone, the rest remain.
+  pruneMemory(brain, 3);
+  assert.equal(brain.memory.sound, null, 'a noise must not last 3 s');
+  assert.equal(bestBelief(brain, 3).kind, 'sight');
+
+  // At t=5.5 the damage guess is gone too, but a call and a sighting survive.
+  pruneMemory(brain, 5.5);
+  assert.equal(brain.memory.damage, null, 'what is remembered about being shot must fade before a call');
+  assert.equal(bestBelief(brain, 5.5).kind, 'sight');
+
+  // And with everything expired there is no belief at all — not a stale point.
+  pruneMemory(brain, 999);
+  assert.equal(bestBelief(brain, 999), null, 'an empty memory must return null, not a ghost');
+});
+
+test('trust order is by source, not by recency', () => {
+  // The old single slot was recency-ordered by construction. A two-second-old
+  // sighting is still better evidence than a gunshot heard in this frame.
+  const bot = createActor({ team: 'B', name: 'BOT', index: 0 });
+  bot.brain = createBrain(bot, DIFFICULTY.normal, { rng: mulberry32(9), lane: 'north' });
+  noteStimulus(bot.brain, 'sight', 1, 1, 0);
+  noteStimulus(bot.brain, 'sound', 99, 99, 1.9); // newer, far less trustworthy
+  const belief = bestBelief(bot.brain, 2.0);
+  assert.equal(belief.kind, 'sight', 'recency must not beat trust');
+  assert.deepEqual([belief.x, belief.z], [1, 1]);
+});
+
+test('a target that slips behind partial cover stays visible when it is still exposed', () => {
+  // Visibility used to be one chest ray, so a crate edge flipped it every frame.
+  // `exposedFraction` samples head/chest/hips, and one clear sample of three is
+  // enough to keep tracking: "multiple body samples reduce flicker".
+  const { match, bot, target } = makeDuel('normal');
+  updateBot(match, bot, 1 / 60, { grid, boxes: MAP_AABBS, coordinator: createCoordinator() });
+  assert.equal(bot.brain.targetVisible, true);
+
+  // Out in the open nothing is blocked: all three samples must resolve.
+  assert.equal(exposedFraction(bot, target, MAP_AABBS), 1, 'an open target must be fully exposed');
+
+  // A friendly actor can never be "seen" as a threat, whatever the geometry.
+  const mate = createActor({ team: 'B', name: 'MATE', index: 1 });
+  mate.x = target.x;
+  mate.z = target.z;
+  mate.alive = true;
+  assert.equal(exposedFraction(bot, mate, MAP_AABBS), 0, 'teammates are not targets');
+});
+
+test('re-acquiring the same target costs less than spotting a new one', () => {
+  // `reactionTimer` was re-armed on every *new* target id, and a lost frame set
+  // `brain.target = null`, so a strafing target reset the bot's reaction clock
+  // forever and the bot never fired. Re-acquiring a target already in memory is
+  // the cheaper `reacquireTime`.
+  const { match, bot, target } = makeDuel('normal');
+  updateBot(match, bot, 1 / 60, { grid, boxes: MAP_AABBS, coordinator: createCoordinator() });
+  const firstAcquire = bot.brain.reactionTimer;
+  assert.ok(firstAcquire > 0, 'a first sighting costs reaction time');
+
+  // Let the target disappear long enough to drop the target, then come back.
+  const slot = { x: target.x, z: target.z };
+  target.x = 26;
+  target.z = 18;
+  for (let i = 0; i < 30; i++) {
+    match.time += 1 / 60;
+    updateBot(match, bot, 1 / 60, { grid, boxes: MAP_AABBS, coordinator: createCoordinator() });
+  }
+  assert.equal(bot.brain.targetVisible, false, 'target must be out of sight');
+  // Back where it was seen a moment ago — inside the sight window.
+  target.x = slot.x;
+  target.z = slot.z;
+  match.time += 1 / 60;
+  updateBot(match, bot, 1 / 60, { grid, boxes: MAP_AABBS, coordinator: createCoordinator() });
+  assert.equal(bot.brain.targetVisible, true, 'target must be re-acquired');
+  assert.ok(
+    bot.brain.reactionTimer < firstAcquire,
+    `re-acquiring must cost less than the first sighting (${bot.brain.reactionTimer} vs ${firstAcquire})`,
+  );
+});
+
+test('bots ignore their own squad firing', () => {
+  // Every shot used to wake every bot on the map, including the shooter's own
+  // team, which pulled squads off their lanes to investigate each other.
+  const { bot, match } = makeDuel('normal');
+  const origin = { x: bot.x + 3, z: bot.z, team: bot.team };
+  assert.equal(hearSound(bot, origin, match), false, 'own-team gunfire is not a threat');
+  assert.equal(bot.brain.memory.sound, null, 'nothing may be recorded from a friendly shot');
+
+  const enemyShot = { x: bot.x + 3, z: bot.z, team: bot.team === 'A' ? 'B' : 'A' };
+  assert.equal(hearSound(bot, enemyShot, match), true, 'enemy gunfire is heard');
+  assert.ok(bot.brain.memory.sound, 'enemy gunfire is recorded');
+});
+
+test('a relayed call outranks a guess derived from being shot', () => {
+  // Damage gives a direction and a guessed distance (1.5-4.5 m of error); a
+  // relayed call is someone else's eyes. When both are live, the call wins even
+  // though the damage record is fresher.
+  const bot = createActor({ team: 'B', name: 'BOT', index: 0 });
+  bot.brain = createBrain(bot, DIFFICULTY.normal, { rng: mulberry32(11), lane: 'north' });
+  noteStimulus(bot.brain, 'call', 4, 4, 0);
+  noteStimulus(bot.brain, 'damage', 17, 17, 1.5); // newer
+  const belief = bestBelief(bot.brain, 1.6);
+  assert.equal(belief.kind, 'call', 'a teammate report must outrank a guess');
+  assert.deepEqual([belief.x, belief.z], [4, 4]);
 });

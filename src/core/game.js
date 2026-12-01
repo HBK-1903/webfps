@@ -413,7 +413,7 @@ export function updateGame(game, dtRaw) {
           addImpact(fx, s.result.cast.point, null, game.rng);
         }
         pushSound(fx, { type: 'shot', weapon: s.shot.weaponId });
-        alertBotsToSound(game, s.origin);
+        alertBotsToSound(game, s.origin, game.player.team);
       }
     }
 
@@ -497,7 +497,7 @@ export function updateGame(game, dtRaw) {
             }
           }
           pushSound(fx, { type: 'shot', weapon: shot.weaponId, x: shooter.x, z: shooter.z, bot: true });
-          alertBotsToSound(game, origin);
+          alertBotsToSound(game, origin, shooter.team);
         },
         onSound: null,
       });
@@ -951,14 +951,18 @@ export function spectateCamera(game) {
   };
 }
 
-function alertBotsToSound(game, origin) {
+/**
+ * Tell every bot that a shot happened. `team` is the shooter's team and travels
+ * with the sound so `hearSound` can ignore a squadmate's own gunfire — without
+ * it, bots reacted to their own side firing and left their lanes to investigate
+ * each other.
+ */
+function alertBotsToSound(game, origin, team) {
   const { match } = game;
+  const event = { x: origin.x, y: origin.y, z: origin.z, team };
   for (const bot of match.actors) {
     if (!bot.brain || !bot.alive) continue;
-    if (bot.team === game.player.team) {
-      // teammates still react to nearby enemy gunfire through the same rules
-    }
-    hearSound(bot, origin, match);
+    hearSound(bot, event, match);
   }
 }
 
