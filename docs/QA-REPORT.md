@@ -1,6 +1,6 @@
 # QA RAPORU — SIFIR NOKTA
 
-Üretim: `node tools/qa.mjs` · 2026-11-30 19:03 UTC
+Üretim: `node tools/qa.mjs` · 2026-12-01 20:26 UTC
 
 | Geçti | Uyarı | Hata |
 |---|---|---|
@@ -14,32 +14,32 @@
 
 | Durum | Senaryo | Ölçüm |
 |---|---|---|
-| ✅ PASS | tamamlanma | 4/4 maç bitti · skorlar 1-3, 0-3, 0-3, 2-2 |
-| ✅ PASS | raund süresi | ort 42.5 s · en uzun 80.0 s |
-| ✅ PASS | tıkanma oranı | 1/15 raund süre limitiyle karara bağlandı |
+| ✅ PASS | tamamlanma | 4/4 maç bitti · skorlar 0-3, 2-3, 0-3, 0-3 |
+| ✅ PASS | raund süresi | ort 47.6 s · en uzun 80.0 s |
+| ✅ PASS | tıkanma oranı | 4/14 raund süre limitiyle karara bağlandı |
 
 ## maç/normal
 
 | Durum | Senaryo | Ölçüm |
 |---|---|---|
-| ✅ PASS | tamamlanma | 4/4 maç bitti · skorlar 2-3, 2-3, 0-3, 0-3 |
-| ✅ PASS | raund süresi | ort 36.1 s · en uzun 80.0 s |
-| ✅ PASS | tıkanma oranı | 2/16 raund süre limitiyle karara bağlandı |
+| ✅ PASS | tamamlanma | 4/4 maç bitti · skorlar 2-3, 2-3, 0-3, 1-3 |
+| ✅ PASS | raund süresi | ort 32.0 s · en uzun 77.9 s |
+| ✅ PASS | tıkanma oranı | 0/17 raund süre limitiyle karara bağlandı |
 
 ## maç/hard
 
 | Durum | Senaryo | Ölçüm |
 |---|---|---|
-| ✅ PASS | tamamlanma | 4/4 maç bitti · skorlar 0-3, 0-3, 3-1, 0-3 |
-| ✅ PASS | raund süresi | ort 26.8 s · en uzun 57.1 s |
-| ✅ PASS | tıkanma oranı | 0/13 raund süre limitiyle karara bağlandı |
+| ✅ PASS | tamamlanma | 4/4 maç bitti · skorlar 1-3, 0-3, 0-3, 1-3 |
+| ✅ PASS | raund süresi | ort 20.7 s · en uzun 56.1 s |
+| ✅ PASS | tıkanma oranı | 0/14 raund süre limitiyle karara bağlandı |
 
 ## zorluk
 
 | Durum | Senaryo | Ölçüm |
 |---|---|---|
-| ✅ PASS | bot isabet oranı | kolay 25% (192/763) · normal 23% (132/564) · zor 31% (117/373) |
-| ✅ PASS | ayrışma | zor/kolay isabet farkı 25% |
+| ✅ PASS | bot isabet oranı | kolay 27% (217/795) · normal 19% (141/743) · zor 28% (147/527) |
+| ✅ PASS | ayrışma | zor/kolay isabet farkı 2% |
 | ✅ PASS | hata payı | zor botlar da kaçırıyor (LOS ve nişan hatası korunuyor) |
 | ✅ PASS | canlı geçiş | tüm botlar yeni profile geçti |
 | ✅ PASS | hasar sabitliği | maks can 100/100 (zorluk hasarı değiştirmiyor) |

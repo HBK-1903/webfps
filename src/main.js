@@ -22,6 +22,7 @@ import {
   setInput,
   playerReloadNow,
   playerSwitchTo,
+  pressOrBuffer,
   playerToggleAds,
   drainSounds,
   gameSnapshot,
@@ -227,6 +228,9 @@ function startMatchFlow(difficulty) {
   // skips every game-scoped option (`if (app.game)`). Without this line a saved
   // "screen shake off" was silently ignored and came back on at the first match.
   app.game.shake = app.settings.shake;
+  // Hit-stop is a full-frame freeze, so it follows the same switch as shake:
+  // players who ask for less motion get neither.
+  app.game.hitstopEnabled = app.settings.shake;
   app.rigs.clear();
   for (const actor of app.game.match.actors) {
     if (actor.isPlayer) continue;
@@ -608,6 +612,7 @@ function applySettings(s, { persist = true } = {}) {
   app.audio.setVolume(s.volume);
   applyQuality(app.scene, s.quality);
   if (app.game) app.game.shake = s.shake;
+  if (app.game) app.game.hitstopEnabled = s.shake;
   applyCrosshair(document.getElementById('crosshair'), s);
   if (persist) saveSettings(s);
   syncSettingsUI(s);
@@ -915,13 +920,24 @@ function bindInput(canvas) {
 
     switch (e.code) {
       case 'KeyR':
-        playerReloadNow(app.game); // the sound comes back through drainSounds
+        // A reload pressed during a weapon swap used to be dropped on the floor.
+        // `pressOrBuffer` runs it now or replays it within INPUT_BUFFER_MS.
+        // The sound comes back through drainSounds either way.
+        pressOrBuffer(app.game, 'reload', () => playerReloadNow(app.game));
         break;
       case 'Digit1':
-        if (playerSwitchTo(app.game, 'pistol')) app.audio.play('switch');
+        pressOrBuffer(app.game, 'switch', () => {
+          if (!playerSwitchTo(app.game, 'pistol')) return false;
+          app.audio.play('switch');
+          return true;
+        });
         break;
       case 'Digit2':
-        if (playerSwitchTo(app.game, 'rifle')) app.audio.play('switch');
+        pressOrBuffer(app.game, 'switch', () => {
+          if (!playerSwitchTo(app.game, 'rifle')) return false;
+          app.audio.play('switch');
+          return true;
+        });
         break;
       default:
         break;

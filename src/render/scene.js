@@ -31,6 +31,23 @@ export const QUALITY = {
 // düzeltmesi korunur. `node tools/palette-check.mjs` bunu doğrular.
 const PALETTE = SURFACE;
 
+/**
+ * Shared map-material cache, one `MeshLambertMaterial` per box `kind`.
+ *
+ * Keyed by kind rather than colour so a palette change in one place cannot
+ * leave two kinds sharing a material that only matches one of them.
+ */
+const boxMaterials = new Map();
+export function boxMaterialFor(kind) {
+  const key = kind in PALETTE ? kind : 'wall';
+  let mat = boxMaterials.get(key);
+  if (!mat) {
+    mat = new THREE.MeshLambertMaterial({ color: PALETTE[key] });
+    boxMaterials.set(key, mat);
+  }
+  return mat;
+}
+
 export function createScene(canvas, quality = 'medium', map = getMap('facility')) {
   const q = QUALITY[quality] || QUALITY.medium;
   const renderer = new THREE.WebGLRenderer({
@@ -117,8 +134,11 @@ export function createScene(canvas, quality = 'medium', map = getMap('facility')
 export function setWorldMap(ctx, map) {
   const old = ctx.world;
   ctx.scene.remove(old.group);
+  // Geometries are per-box and exclusive to this map, so they are disposed.
+  // Materials are now shared across every box of the same kind (and across map
+  // changes), so disposing them here would throw away materials the new map is
+  // about to reuse.
   for (const mesh of old.boxMeshes) mesh.geometry.dispose();
-  for (const mesh of old.boxMeshes) mesh.material.dispose();
   const world = buildWorld(ctx.scene, ctx.q, map);
   ctx.world = world;
   return world;
@@ -280,8 +300,11 @@ function buildWorld(scene, q, map) {
       geo = new THREE.BoxGeometry(b.w, b.h, b.d);
       geoCache.set(key, geo);
     }
-    const base = PALETTE[b.kind] || PALETTE.wall;
-    const mat = new THREE.MeshLambertMaterial({ color: base });
+    // One material per `kind`, not one per box. There are seven kinds and up to
+    // 56 boxes, so this used to allocate 56 identical-shaded materials, upload
+    // 56 uniform blocks and dispose 56 objects on every map change. The colour
+    // is a pure function of `kind`, so a shared instance is indistinguishable.
+    const mat = boxMaterialFor(b.kind);
     const mesh = new THREE.Mesh(geo, mat);
     mesh.position.set(b.x, b.y, b.z);
     mesh.castShadow = q.shadows;

@@ -80,3 +80,46 @@ test('an actor rig facing yaw looks along the core direction', () => {
     assert.ok(close(forward.z, core.z, 1e-6), `rig z ${forward.z} vs core ${core.z} at yaw=${yaw}`);
   }
 });
+
+// --- material sharing --------------------------------------------------------
+//
+// Measured before this: 56 map boxes allocated 56 identical-shaded materials,
+// and ten actor rigs allocated 50 for what is 8 distinct colours. Nothing about
+// the pixels changes — the colours are pure functions of `kind` and of a
+// constant — but map changes stopped disposing objects the next map reuses.
+
+test('map boxes share one material per kind instead of one per box', async () => {
+  const { boxMaterialFor } = await import('../src/render/scene.js');
+  const { getMap } = await import('../src/core/maps/index.js');
+  const map = getMap('facility');
+  const kinds = new Set(map.boxes.map((b) => b.kind));
+
+  const byKind = new Map();
+  for (const [i, box] of map.boxes.entries()) {
+    const mat = boxMaterialFor(box.kind);
+    if (!byKind.has(box.kind)) byKind.set(box.kind, mat);
+    assert.equal(byKind.get(box.kind), mat, `box ${i} (${box.kind}) got a second material`);
+  }
+  assert.equal(byKind.size, kinds.size);
+  assert.ok(map.boxes.length > byKind.size * 4, 'the fixture must have more boxes than kinds');
+
+  // Two kinds must never collapse into one material.
+  const uuids = new Set([...byKind.values()].map((m) => m.uuid));
+  assert.equal(uuids.size, byKind.size, 'distinct kinds must keep distinct materials');
+  // An unknown kind falls back to the wall material rather than allocating.
+  assert.equal(boxMaterialFor('not-a-kind'), boxMaterialFor('wall'));
+});
+
+test('actor rigs share materials across rigs of the same team', async () => {
+  const { createRig } = await import('../src/render/actorRigs.js');
+  const { createActor } = await import('../src/core/actor.js');
+  const mats = new Set();
+  for (const team of ['A', 'B']) {
+    for (let i = 0; i < 5; i++) {
+      const a = createActor({ team, name: `a${i}`, index: i });
+      createRig(a).traverse((o) => { if (o.isMesh) mats.add(o.material.uuid); });
+    }
+  }
+  // Eight distinct colours: gear, skin, gun, and one accent per team.
+  assert.ok(mats.size <= 8, `ten rigs allocated ${mats.size} materials, expected at most 8`);
+});

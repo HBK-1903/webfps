@@ -113,6 +113,19 @@ export function createGame({
     seedForBrains: seed,
     paused: false,
     started: false,
+    // Buffered player inputs (see INPUT_BUFFER_MS). One slot per channel; a
+    // channel holds at most one pending press so a mashed key cannot fire a
+    // queue of shots the player did not aim.
+    bufferedInput: { reload: null, switch: null },
+    time: 0,
+    // Remaining hit-stop, in seconds. The simulation is held still while this
+    // is above zero but the *feedback* (hitmarker, damage flash, camera shake)
+    // keeps decaying on real time, so a freeze reads as weight, not as lag.
+    hitstop: 0,
+    // A freeze is a vestibular event: main.js turns this off when the player
+    // asks for reduced motion. Kept on the game state (not read from the DOM
+    // here) so headless sims stay deterministic.
+    hitstopEnabled: true,
     fx: createFxState(),
     input: { forward: 0, right: 0, sprint: false, crouch: false, fire: false, ads: false },
     adsTarget: 0,
@@ -297,6 +310,99 @@ export function playerReloadNow(game) {
   return playerReload(game.pc);
 }
 
+/**
+ * Hit-stop: how long the simulation is held still on impact, in seconds.
+ *
+ * Measured feedback tables put a light hit at 2-3 frames and a kill at 12-20
+ * (gamedesignerx.com/blog/hit-feedback-in-frames). This game fires up to
+ * 600 rpm, so a 5-frame stop on every body shot would turn an automatic weapon
+ * into a stutter. The values below are chosen for *this* fire rate.
+ *
+ * Freezing only the attacker reads as spongey and freezing only the victim
+ * reads as swinging through butter; freezing both reads as a collision, and
+ * holding the victim slightly longer sells it as a stun. Shake, flash and the
+ * hitmarker keep running on real time during the freeze — if they stop too, the
+ * moment reads as lag rather than impact (yuzukikaku.itch.io devlog).
+ */
+export const HITSTOP = {
+  body: 2 / 60,
+  headshot: 6 / 60,
+  kill: 8 / 60,
+};
+
+/**
+ * How long a refused press stays valid, on top of whatever blocked it.
+ *
+ * 120 ms is the consensus window in the sources (gamejuice.co.uk 100-150,
+ * Wratilabs 100, mygamedesign.com 150). It is *not* the whole story here:
+ * measured against the shipped weapon values it was far too short to be useful,
+ * because the thing most often blocking a press is the weapon swap itself
+ * (0.3 s pistol, 0.45 s rifle). A press made at the start of a swap was dropped
+ * 120 ms in — the exact case the buffer exists for.
+ *
+ * So the window is `max(this, remaining time of the blocking action)`: the press
+ * survives precisely as long as the thing that refused it, and never much
+ * longer. Capping the total keeps a press from firing seconds later, which is
+ * the usual way input buffering turns into "the game shot on its own".
+ */
+export const INPUT_BUFFER_MS = 120;
+
+/** Hard ceiling on a buffered press, whatever the blocking action claims. */
+export const INPUT_BUFFER_MAX_MS = 600;
+
+/**
+ * Remaining time of whatever is currently stopping the player from acting:
+ * a weapon swap or a reload. Both are timed and both refuse everything else
+ * while they run.
+ */
+function blockingTime(w) {
+  if (!w) return 0;
+  if (w.switching) return Math.max(0, w.switchTimer || 0);
+  if (w.reloading) return Math.max(0, w.reloadTimer || 0);
+  return 0;
+}
+
+/**
+ * Run `act` now, or remember it if the game cannot act on it yet.
+ *
+ * The rule that matters, stated by both Wratilabs and quodsoler: try the live
+ * path first, only queue on failure, and clear the queue the moment a live press
+ * acts — otherwise one click fires twice.
+ *
+ * @returns {boolean} true when it ran immediately
+ */
+export function pressOrBuffer(game, channel, act) {
+  if (act()) {
+    game.bufferedInput[channel] = null;
+    return true;
+  }
+  const blockedMs = blockingTime(activeWeapon(game.player.loadout)) * 1000;
+  const windowMs = Math.min(INPUT_BUFFER_MAX_MS, Math.max(INPUT_BUFFER_MS, blockedMs + INPUT_BUFFER_MS));
+  game.bufferedInput[channel] = { act, at: game.time ?? 0, windowMs };
+  return false;
+}
+
+/**
+ * Replay any buffered press that has become actionable, oldest first, one per
+ * call. Called once per tick before the weapon is updated, so a press made
+ * during a swap lands on the first frame the new weapon is ready.
+ */
+function drainInputBuffer(game, dt) {
+  const now = (game.time = (game.time ?? 0) + dt);
+  for (const channel of Object.keys(game.bufferedInput)) {
+    const entry = game.bufferedInput[channel];
+    if (!entry) continue;
+    if ((now - entry.at) * 1000 > (entry.windowMs ?? INPUT_BUFFER_MS)) {
+      game.bufferedInput[channel] = null;
+      continue;
+    }
+    if (entry.act()) {
+      // Consumed. Anything else queued for this channel is now stale.
+      game.bufferedInput[channel] = null;
+    }
+  }
+}
+
 export function playerSwitchTo(game, slotId) {
   if (game.match.phase !== PHASE.LIVE || !game.player.alive) return false;
   return playerSwitch(game.pc, slotId);
@@ -309,9 +415,23 @@ export function playerToggleAds(game, on) {
 
 /** Main tick. `dt` is real seconds; the game freezes itself while paused. */
 export function updateGame(game, dtRaw) {
-  const dt = Math.min(dtRaw, 0.05); // clamp to keep physics stable on hitches
+  const dtReal = Math.min(dtRaw, 0.05); // clamp to keep physics stable on hitches
   const { match, fx } = game;
   if (game.paused) return { phaseChanged: false };
+
+  // --- hit-stop ---------------------------------------------------------
+  // Burn the freeze using real time, then hand the simulation either a zero
+  // step or a fully-driven one. Feedback timers below are advanced with
+  // `dtReal` unconditionally so they do not stall with the world.
+  let dt = dtReal;
+  if (game.hitstop > 0) {
+    game.hitstop = Math.max(0, game.hitstop - dtReal);
+    dt = 0;
+  }
+  fx.hitstop = game.hitstop;
+  // Feedback that must survive the freeze.
+  fx.damageFlash = Math.max(0, fx.damageFlash - dtReal * 2);
+  if (fx.hitmarker > 0) fx.hitmarker = Math.max(0, fx.hitmarker - dtReal);
   const dtGame = match.phase === PHASE.MATCH_END ? 0 : dt;
   const phaseBefore = match.phase;
 
@@ -325,7 +445,6 @@ export function updateGame(game, dtRaw) {
     // Movement/look inputs are kept but not applied until the round goes live.
     stopPlayerWeapon(game.pc);
     game.pc.ads = false;
-    fx.damageFlash = Math.max(0, fx.damageFlash - dt * 2);
     decayFx(fx, dt);
     return { phaseChanged };
   }
@@ -380,6 +499,10 @@ export function updateGame(game, dtRaw) {
       game.wasReloading = nowReloading;
     }
 
+    // Buffered presses get first refusal before this frame's weapon update, so a
+    // click made during a swap fires on the first frame the new gun is live.
+    drainInputBuffer(game, dt);
+
     if (game.input.fire && game.player.alive) {
       const shots = playerTryFire(game.pc, { actors: match.actors, boxes: game.map.aabbs, rng: game.rng });
       for (const s of shots) {
@@ -395,6 +518,14 @@ export function updateGame(game, dtRaw) {
           }
           const reg = registerDamage(match, game.player, s.result.cast.actor, s.result.hit);
           notifyHit(s.result.cast.actor, game.player.id, match.time);
+          // Hit-stop: the freeze is the feedback, so it starts on the same tick
+          // as the damage, not on the next one.
+          if (game.hitstopEnabled) {
+            game.hitstop = Math.max(
+              game.hitstop,
+              reg.died ? HITSTOP.kill : s.result.cast.headshot ? HITSTOP.headshot : HITSTOP.body,
+            );
+          }
           // Your own shot is the most reliable contact there is: you just hit
           // them, so you know exactly where they were. It still expires like
           // any other contact — knowing where someone *was* is not the same as
@@ -1037,8 +1168,6 @@ function decayFx(fx, dt) {
     sp.age += dt;
   }
   fx.sparks = fx.sparks.filter((sp) => sp.age < sp.life);
-  fx.hitmarker = Math.max(0, fx.hitmarker - dt);
-  fx.damageFlash = Math.max(0, fx.damageFlash - dt * 1.8);
   for (const k of fx.killfeed) k.age += dt;
   fx.killfeed = fx.killfeed.filter((k) => k.age < 6);
   if (fx.roundBanner) {
