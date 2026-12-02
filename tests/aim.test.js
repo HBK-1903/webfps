@@ -495,3 +495,66 @@ test('lane slot comes from spawnZ even when it disagrees with the actor index', 
   actor.spawnZ = undefined;
   assert.equal(laneSlot(actor), 0);
 });
+
+// --- viewmodel FOV and sway ------------------------------------------------
+//
+// Measured before these were fixed (tools/viewmodel-audit.mjs): with one camera,
+// narrowing the world FOV for ADS magnified the gun by tan(78/2)/tan(48/2) =
+// 1.82x, and the rifle covered 35.5% of the area around the reticle, the pistol
+// 65.5%. Sway had no decay at all, so one flick of the mouse left the sights
+// permanently off the crosshair while the bullets kept leaving the camera axis.
+
+test('the viewmodel is drawn at its own fixed FOV, not the world FOV', async () => {
+  const { VIEWMODEL_FOV, worldFovForWeapon } = await import('../src/render/scene.js');
+  // The weapon must look identical whatever the player set the world FOV to.
+  assert.equal(typeof VIEWMODEL_FOV, 'number');
+  assert.ok(VIEWMODEL_FOV >= 60 && VIEWMODEL_FOV <= 80,
+    `viewmodel FOV ${VIEWMODEL_FOV} is outside the range real-time engines use`);
+
+  // The world FOV still changes with ADS — that is the zoom.
+  assert.ok(worldFovForWeapon('rifle', 1) < worldFovForWeapon('rifle', 0), 'ADS must still zoom the world');
+  assert.equal(worldFovForWeapon('rifle', 0), 78, 'hip fire keeps the player FOV');
+});
+
+test('sway decays back to rest instead of sticking where the mouse left it', () => {
+  // Measured before: after 4 s of no mouse input, sway was still exactly 0.0500.
+  // At ADS that put the sights 20 px right and 42 px below the crosshair, for
+  // ever, and never matched where the rounds went.
+  const camera = new PerspectiveCamera(70, 16 / 9, 0.01, 5);
+  const vm = createViewModel(camera);
+  setViewModelWeapon(vm, 'rifle');
+  vm.sway.set(0.05, -0.05);
+
+  const before = vm.sway.length();
+  for (let i = 0; i < 60; i++) applyPose(vm, { speedFactor: 0, adsBlend: 1, dt: 1 / 60, sprinting: false });
+  assert.ok(vm.sway.length() < before * 0.25, `sway barely moved in one second: ${before} -> ${vm.sway.length()}`);
+
+  // And it must actually reach rest, not approach it asymptotically forever.
+  for (let i = 0; i < 300; i++) applyPose(vm, { speedFactor: 0, adsBlend: 1, dt: 1 / 60, sprinting: false });
+  assert.ok(vm.sway.length() < 1e-4, `sway never settles: ${vm.sway.length()}`);
+});
+
+test('aiming down sights damps sway far more than hip fire does', () => {
+  // 50-80% reduction is the range given by the animation sources; at 30% (the
+  // old value) a flick of the mouse covered 59.1% of the reticle.
+  // How far the root is displaced by the same sway at each blend.
+  const displaced = (blend) => {
+    const camera = new PerspectiveCamera(70, 16 / 9, 0.01, 5);
+    const a = createViewModel(camera);
+    setViewModelWeapon(a, 'rifle');
+    a.adsBlend = blend;
+    applyPose(a, { speedFactor: 0, adsBlend: blend, dt: 1 / 60, sprinting: false });
+    const rest = a.root.position.clone();
+
+    const b = createViewModel(camera);
+    setViewModelWeapon(b, 'rifle');
+    b.adsBlend = blend;
+    b.sway.set(0.03, 0.03);
+    applyPose(b, { speedFactor: 0, adsBlend: blend, dt: 1 / 60, sprinting: false });
+    return b.root.position.clone().sub(rest).length();
+  };
+  const hip = displaced(0);
+  const ads = displaced(1);
+  assert.ok(hip > 0, 'sway must move the gun at all');
+  assert.ok(ads < hip * 0.45, `ADS damping is only ${((1 - ads / hip) * 100).toFixed(0)}% (want >= 55%)`);
+});

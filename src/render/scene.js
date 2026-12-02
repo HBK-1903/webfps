@@ -3,7 +3,7 @@
 
 import * as THREE from 'three';
 import { getMap } from '../core/maps/index.js';
-import { MATCH } from '../core/config.js';
+import { MATCH, WEAPONS } from '../core/config.js';
 import { SURFACE, LANE } from '../ui/palette.js';
 
 export const QUALITY = {
@@ -30,6 +30,47 @@ export const QUALITY = {
 // parlaklığı eski değerde sabitlenmiştir (sapma <= 1/255), böylece albedo
 // düzeltmesi korunur. `node tools/palette-check.mjs` bunu doğrular.
 const PALETTE = SURFACE;
+
+/**
+ * Shared map-material cache, one `MeshLambertMaterial` per box `kind`.
+ *
+ * Keyed by kind rather than colour so a palette change in one place cannot
+ * leave two kinds sharing a material that only matches one of them.
+ */
+const boxMaterials = new Map();
+export function boxMaterialFor(kind) {
+  const key = kind in PALETTE ? kind : 'wall';
+  let mat = boxMaterials.get(key);
+  if (!mat) {
+    mat = new THREE.MeshLambertMaterial({ color: PALETTE[key] });
+    boxMaterials.set(key, mat);
+  }
+  return mat;
+}
+
+/**
+ * Field of view used to draw the first-person weapon, in degrees.
+ *
+ * Measured at 66/70/74/78 with tools/viewmodel-audit.mjs. Hip-fire occlusion is
+ * flat across that range (5.6-6.0% of the screen), so the choice is made on the
+ * aimed case, where it matters:
+ *
+ *   fov  rfile ADS centre   pistol ADS centre
+ *    66        35.5%              48.2%
+ *    70        32.7%              36.4%
+ *    74        32.7%              36.4%
+ *    78        29.1%              36.4%
+ *
+ * 78 wins on both counts: least occlusion with the sights up, and at hip fire it
+ * is the same FOV the world camera uses, so the weapon looks exactly as it did
+ * before the viewmodel got its own pass. It is a constant on purpose — the
+ * player's world FOV slider (65-100) must not resize the gun, which with a
+ * single camera it did: fov 65 grew the weapon 22% and fov 100 shrank it 40%.
+ */
+const VM_FOV = 78;
+
+/** Exported for the audit tool and the tests; see the comment above. */
+export const VIEWMODEL_FOV = VM_FOV;
 
 export function createScene(canvas, quality = 'medium', map = getMap('facility')) {
   const q = QUALITY[quality] || QUALITY.medium;
@@ -91,15 +132,54 @@ export function createScene(canvas, quality = 'medium', map = getMap('facility')
   rim.position.set(-22, 16, -20);
   scene.add(rim);
 
-  // The camera must live in the scene graph, otherwise the first-person
-  // viewmodel/lights parented to it would never be rendered.
+  // The camera lives in *this* scene only. The viewmodel gets its own scene and
+  // its own camera (see VM_FOV below); keeping the world camera here means the
+  // gun is not drawn twice.
   scene.add(camera);
 
   const world = buildWorld(scene, q, map);
   const dynamic = new THREE.Group();
   scene.add(dynamic);
 
-  return { renderer, scene, camera, sun, hemi, world, dynamic, quality, q };
+  // --- viewmodel pass -------------------------------------------------------
+  // A separate scene for the first-person weapon, rendered after the world with
+  // the depth buffer cleared. Two reasons, both measured:
+  //
+  // 1. **Occlusion.** The gun is 30 cm from the camera. In the shared scene, any
+  //    wall closer than that clipped straight through the receiver.
+  // 2. **Scale.** Narrowing the world FOV for ADS magnifies everything drawn
+  //    with that camera, including the gun: tan(78/2)/tan(48/2) = 1.82x. Measured
+  //    with tools/viewmodel-audit.mjs, ADS put the rifle over 35.5% of the area
+  //    around the reticle and the pistol over 65.5%. Real-time engines solve
+  //    this by drawing the viewmodel at its own FOV (UE's native first-person
+  //    rendering; CS2's `viewmodel_fov`, 54-68). Same idea here.
+  //
+  // VM_FOV is deliberately independent of the player's world FOV: with one
+  // camera, raising the FOV setting from 78 to 100 shrank the gun by 40%, and
+  // lowering it to 65 grew the gun by 22%. The weapon should look the same at
+  // every world FOV.
+  const vmScene = new THREE.Scene();
+  const vmCamera = new THREE.PerspectiveCamera(VM_FOV, window.innerWidth / window.innerHeight, 0.01, 5);
+  vmCamera.rotation.order = 'YXZ';
+  vmScene.add(vmCamera);
+
+  // The viewmodel needs its own copy of the world's fill light: a scene's lights
+  // do not reach objects in another scene, and the weapon is Lambert-shaded. The
+  // first cut shipped with only the two small point lights parented to the
+  // camera, and the gun rendered as a black silhouette — the same failure the
+  // viewmodel file already documents for its own albedo. Same colours and
+  // intensities as the world so the gun still reads as being in the room.
+  vmScene.add(new THREE.HemisphereLight(0xbcd8e0, 0x2b3a44, 3.0));
+  const vmKey = new THREE.DirectionalLight(0xffe9c9, 3.1);
+  vmKey.position.set(26, 42, 18);
+  vmScene.add(vmKey);
+  const vmRim = new THREE.DirectionalLight(0x7fb2d8, 1.2);
+  vmRim.position.set(-18, 14, -22);
+  vmScene.add(vmRim);
+
+  renderer.autoClear = false;
+
+  return { renderer, scene, camera, vmScene, vmCamera, sun, hemi, world, dynamic, quality, q };
 }
 
 /**
@@ -117,8 +197,11 @@ export function createScene(canvas, quality = 'medium', map = getMap('facility')
 export function setWorldMap(ctx, map) {
   const old = ctx.world;
   ctx.scene.remove(old.group);
+  // Geometries are per-box and exclusive to this map, so they are disposed.
+  // Materials are now shared across every box of the same kind (and across map
+  // changes), so disposing them here would throw away materials the new map is
+  // about to reuse.
   for (const mesh of old.boxMeshes) mesh.geometry.dispose();
-  for (const mesh of old.boxMeshes) mesh.material.dispose();
   const world = buildWorld(ctx.scene, ctx.q, map);
   ctx.world = world;
   return world;
@@ -219,14 +302,23 @@ function buildWorld(scene, q, map) {
   group.add(grid);
 
   // Team-tinted spawn pads make the two sides instantly readable.
+  //
+  // Sized and placed from the spawn row, not from constants: the pad used to be
+  // a fixed 11x20 plane at x = +-26, which on the arena (spawns at +-23.5, floor
+  // to +-29) hung 3.5 m over the edge and bled onto the boundary wall, while on
+  // the facility (spawns at +-27.5) it stopped short of the row it represents.
   for (const team of ['A', 'B']) {
+    const row = map.spawns[team];
+    const cx = row.reduce((sum, s) => sum + s.x, 0) / row.length;
+    const zs = row.map((s) => s.z);
+    const zSpan = Math.max(...zs) - Math.min(...zs);
     const color = MATCH.teamColors[team];
     const pad = new THREE.Mesh(
-      new THREE.PlaneGeometry(11, 20),
+      new THREE.PlaneGeometry(9, zSpan + 9),
       new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.1 }),
     );
     pad.rotation.x = -Math.PI / 2;
-    pad.position.set(team === 'A' ? -26 : 26, 0.012, 0);
+    pad.position.set(cx, 0.012, (Math.max(...zs) + Math.min(...zs)) / 2);
     group.add(pad);
   }
 
@@ -241,10 +333,18 @@ function buildWorld(scene, q, map) {
   // The colours are deliberately low-chroma and low-contrast against the deck.
   // A bright stripe would become the most interesting thing on screen and pull
   // the eye away from the crosshair, which is the opposite of the goal.
+  // Lane positions come from each map's own routes. The z values used to be
+  // constants tuned on the facility (-13.5 / 0 / +13.5); the arena's north and
+  // south runs are at +-18, so its stripes sat in empty floor between the lanes
+  // they were meant to mark.
+  const laneZ = (lane) => {
+    const pts = map.routes.A[lane];
+    return pts.reduce((sum, p) => sum + p.z, 0) / pts.length;
+  };
   const LANE_STRIPS = [
-    { z: -13.5, color: LANE.north }, // north — warm
-    { z: 0, color: LANE.mid }, // mid — brass/olive
-    { z: 13.5, color: LANE.south }, // south — cool
+    { z: laneZ('north'), color: LANE.north }, // north — warm
+    { z: laneZ('mid'), color: LANE.mid }, // mid — brass/olive
+    { z: laneZ('south'), color: LANE.south }, // south — cool
   ];
   for (const strip of LANE_STRIPS) {
     const lane = new THREE.Mesh(
@@ -273,6 +373,7 @@ function buildWorld(scene, q, map) {
   // geometry per box because sizes differ; box count is small (~40).
   const boxMeshes = [];
   const geoCache = new Map();
+  const skirtMaterial = new THREE.MeshLambertMaterial({ color: 0x1b2a33 });
   for (const b of map.boxes) {
     const key = `${b.w}|${b.h}|${b.d}`;
     let geo = geoCache.get(key);
@@ -280,8 +381,11 @@ function buildWorld(scene, q, map) {
       geo = new THREE.BoxGeometry(b.w, b.h, b.d);
       geoCache.set(key, geo);
     }
-    const base = PALETTE[b.kind] || PALETTE.wall;
-    const mat = new THREE.MeshLambertMaterial({ color: base });
+    // One material per `kind`, not one per box. There are seven kinds and up to
+    // 56 boxes, so this used to allocate 56 identical-shaded materials, upload
+    // 56 uniform blocks and dispose 56 objects on every map change. The colour
+    // is a pure function of `kind`, so a shared instance is indistinguishable.
+    const mat = boxMaterialFor(b.kind);
     const mesh = new THREE.Mesh(geo, mat);
     mesh.position.set(b.x, b.y, b.z);
     mesh.castShadow = q.shadows;
@@ -289,6 +393,22 @@ function buildWorld(scene, q, map) {
     mesh.userData.kind = b.kind;
     group.add(mesh);
     boxMeshes.push(mesh);
+
+    // A darker skirt at the base of every box.
+    //
+    // Every surface is lit by the same hemisphere fill and the same key, so two
+    // boxes of the same kind are indistinguishable from two boxes of different
+    // kinds except by outline, and a box that meets the floor does so with no
+    // contact shadow at all (shadows are off at medium). The measured result was
+    // a frame where cover read as flat cut-outs pasted on the deck. The skirt is
+    // the same geometry, scaled and shifted, so it costs no memory; it gives
+    // every piece of cover a base, which is what makes its height legible.
+    const skirt = new THREE.Mesh(geo, skirtMaterial);
+    skirt.scale.set(1.06, Math.min(0.3 / b.h, 0.5), 1.06);
+    skirt.position.set(b.x, b.y - b.h / 2 + (b.h * skirt.scale.y) / 2, b.z);
+    skirt.receiveShadow = q.shadows;
+    group.add(skirt);
+    boxMeshes.push(skirt);
   }
 
   // ── Accent lighting ───────────────────────────────────────────────────
@@ -315,9 +435,17 @@ function buildWorld(scene, q, map) {
   }
 
   // Bright edging on the centre landmark for orientation.
+  //
+  // Only if the map actually has a tower. This used to be unconditional at
+  // y = 9.25, which is the facility's tower height -- on the arena, whose centre
+  // landmark is 1.8 m tall and has no tower at all, a cyan ring floated in empty
+  // sky 7.5 m above nothing.
   const trimMat = new THREE.MeshBasicMaterial({ color: 0x32becc, transparent: true, opacity: 0.55 });
-  const trim = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.12, 1.3), trimMat);
-  trim.position.set(0, 9.25, 0);
+  const tower = map.boxes.find((b) => b.kind === 'tower');
+  const trim = tower
+    ? new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.12, 1.3), trimMat)
+    : new THREE.Object3D();
+  if (tower) trim.position.set(tower.x, tower.y + tower.h / 2 + 0.05, tower.z);
   group.add(trim);
   const beacon = new THREE.Mesh(
     new THREE.CylinderGeometry(1.9, 1.9, 0.06, 12),
@@ -326,8 +454,41 @@ function buildWorld(scene, q, map) {
   beacon.position.set(0, 0.02, 0);
   group.add(beacon);
 
+  buildLaneMarks(group, map, q);
+
   scene.add(group);
   return { group, floor, boxMeshes, trim };
+}
+
+/**
+ * Decor, not geometry: thin painted bars across each lane at a few points along
+ * it, so a corridor has a sense of distance instead of reading as a solid fill.
+ *
+ * Every bar comes from the map's own route waypoints and is placed on the lane's
+ * *centre line*, so the pattern is identical for both teams by construction --
+ * a hand-placed set would break the 180 degree symmetry the balance tests guard,
+ * and asymmetric decoration is how a map starts to feel unfair without measuring
+ * unfair. Worth the draw call only at high quality; they never collide and are
+ * drawn under the actors.
+ */
+function buildLaneMarks(group, map, quality) {
+  if (!quality || quality.pixelRatio < 1) return;
+  const mat = new THREE.MeshBasicMaterial({ color: 0x32becc, transparent: true, opacity: 0.3 });
+  for (const lane of ['north', 'mid', 'south']) {
+    const pts = map.routes.A[lane];
+    // Skip the first two waypoints: they sit inside the spawn approach, where a
+    // painted bar reads as a wall decal rather than as lane progress.
+    for (let i = 2; i < pts.length; i += 2) {
+      const bar = new THREE.Mesh(new THREE.PlaneGeometry(0.42, 3.4), mat);
+      bar.rotation.x = -Math.PI / 2;
+      bar.position.set(pts[i].x, 0.016, pts[i].z);
+      group.add(bar);
+      // The rotated twin, so the marks are symmetric even at odd indices.
+      const twin = bar.clone();
+      twin.position.set(-pts[i].x, 0.016, -pts[i].z);
+      group.add(twin);
+    }
+  }
 }
 
 /** Resize handling that also keeps the HUD aspect independent. */
@@ -335,4 +496,48 @@ export function resizeScene(ctx, width, height) {
   ctx.renderer.setSize(width, height, false);
   ctx.camera.aspect = width / height;
   ctx.camera.updateProjectionMatrix();
+  if (ctx.vmCamera) {
+    ctx.vmCamera.aspect = width / height;
+    ctx.vmCamera.updateProjectionMatrix();
+  }
+}
+
+/**
+ * World camera FOV for a weapon at a given ADS blend.
+ *
+ * This is the zoom, and it is the only thing that should change the world
+ * projection. The viewmodel has its own fixed FOV (VIEWMODEL_FOV) precisely so
+ * this number cannot resize the gun as a side effect.
+ *
+ * @param {string} weaponId 'rifle' | 'pistol'
+ * @param {number} adsBlend 0 = hip fire, 1 = fully aimed
+ * @param {number} baseFov the player's hip-fire FOV setting
+ */
+export function worldFovForWeapon(weaponId, adsBlend, baseFov = 78) {
+  const adsFov = WEAPONS[weaponId]?.adsFov ?? baseFov;
+  return baseFov + (adsFov - baseFov) * Math.max(0, Math.min(1, adsBlend));
+}
+
+/**
+ * Draw one frame: the world first, then the viewmodel on top with the depth
+ * buffer cleared.
+ *
+ * `autoClear` is off in this context (see createScene), so the world pass has to
+ * clear explicitly. The depth clear between the two passes is what puts the gun
+ * in front of everything without letting it be clipped by it.
+ */
+export function renderFrame(ctx, camera) {
+  const r = ctx.renderer;
+  r.clear();
+  r.render(ctx.scene, camera);
+  if (ctx.vmScene && ctx.vmCamera) {
+    r.clearDepth();
+    // The viewmodel camera sits at the world camera's position with the same
+    // orientation, so the weapon is lit and positioned as if it were in hand;
+    // only the projection differs.
+    ctx.vmCamera.position.copy(camera.position);
+    ctx.vmCamera.quaternion.copy(camera.quaternion);
+    ctx.vmCamera.updateMatrixWorld(true);
+    r.render(ctx.vmScene, ctx.vmCamera);
+  }
 }

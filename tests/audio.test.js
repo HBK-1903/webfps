@@ -142,11 +142,38 @@ test('bullets that pass close but miss produce a whizz', () => {
 });
 
 test('a bot entering a reload is audible and positioned', () => {
-  const { counts, withPos } = collectSounds();
-  assert.ok(counts.enemy_reload > 0, `hiç enemy_reload yok: ${JSON.stringify(counts)}`);
-  const reloads = withPos.filter((s) => s.type === 'enemy_reload');
-  assert.ok(reloads.length > 0);
-  for (const s of reloads) assert.equal(typeof s.x, 'number');
+  // Written against a real mechanism instead of a lucky seed. The old version
+  // ran a 180 s match and asserted that at least one bot happened to reload in
+  // it — measured: 3-5 transitions per match, so whether this passed came down
+  // to RNG. Here a bot's magazine is emptied on purpose, so the transition is
+  // guaranteed and the assertion is about the cue, not about the dice.
+  const game = createGame({ difficulty: 'normal', seed: 7 });
+  game.paused = false;
+  for (let i = 0; i < 60 * 5 && game.match.phase !== 'live'; i++) updateGame(game, 1 / 60);
+  assert.equal(game.match.phase, 'live', 'tur LIVE olmadı');
+
+  const bot = game.match.actors.find((a) => a.brain && a.alive);
+  assert.ok(bot, 'canlı bot yok');
+  // Every live bot runs dry at once: a bot only reloads when *its own* magazine
+  // empties, and the audio cue is emitted for any bot, so this guarantees the
+  // transition instead of hoping one bot happens to run out during the window.
+  for (const a of game.match.actors) {
+    if (!a.brain || !a.alive) continue;
+    activeWeapon(a.loadout).mag = 0;
+  }
+
+  let sounds = [];
+  for (let i = 0; i < 60 * 8; i++) {
+    updateGame(game, 1 / 60);
+    while (game.fx.sounds.length) sounds.push(game.fx.sounds.shift());
+    if (sounds.some((s) => s.type === 'enemy_reload')) break;
+  }
+  const reloads = sounds.filter((s) => s.type === 'enemy_reload');
+  assert.ok(reloads.length > 0, `şarjör değişimi duyulmadı: ${JSON.stringify(sounds.map((s) => s.type))}`);
+  for (const s of reloads) {
+    assert.equal(typeof s.x, 'number', 'ses konumsuz');
+    assert.equal(typeof s.z, 'number', 'ses konumsuz');
+  }
 });
 
 test('the player reload is split into stages rather than one sound', () => {

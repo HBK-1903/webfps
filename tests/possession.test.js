@@ -8,7 +8,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { createGame, updateGame, possessTeammate, hudState, restartMatch, addLookInput } from '../src/core/game.js';
+import { createGame, updateGame, possessTeammate, hudState, restartMatch, addLookInput, adsScaleFor, adsSensitivityFor } from '../src/core/game.js';
 import { sanitize } from '../src/ui/settings.js';
 import { resetActorIds } from '../src/core/actor.js';
 import { registerDamage } from '../src/core/match.js';
@@ -361,13 +361,21 @@ test('the ADS multiplier only applies while aiming down sights', () => {
 
   const ads = freshGame(42);
   ads.pc.ads = true;
-  addLookInput(ads, 100, 0, 1.0, { adsSensitivity: 0.5 });
+  ads.pc.adsBlend = 1; // fully aimed: no interpolation left in the scale
+  addLookInput(ads, 100, 0, 1.0, { adsSensitivity: 0.5, baseFov: 78 });
   const adsYaw = Math.abs(ads.pc.yaw);
 
   assert.ok(hipYaw > 0, 'nişansız bakış hiç dönmedi');
   assert.ok(adsYaw > 0, 'nişanlı bakış hiç dönmedi');
-  // 0.5 must mean half the movement, not "slower by some amount".
-  assert.ok(Math.abs(adsYaw / hipYaw - 0.5) < 1e-6, `çarpan uygulanmadı: ${adsYaw / hipYaw}`);
+  // The user multiplier must still be applied literally, *on top of* the
+  // per-weapon focal-length correction. The rifle zooms 78 -> 48, so the
+  // correction is tan(39deg)/tan(24deg); the user's 0.5 halves that total.
+  const correction = Math.tan((48 * Math.PI) / 360) / Math.tan((78 * Math.PI) / 360);
+  const expected = 0.5 * correction;
+  assert.ok(
+    Math.abs(adsYaw / hipYaw - expected) < 1e-6,
+    `ADS ölçeği ${(adsYaw / hipYaw).toFixed(4)}, beklenen ${expected.toFixed(4)}`,
+  );
 });
 
 test('a multiplier of 1 leaves aiming down sights unchanged', () => {
@@ -389,4 +397,53 @@ test('old save files without the new settings still load', () => {
   // And garbage is clamped rather than trusted.
   assert.equal(sanitize({ adsSensitivity: 99 }).adsSensitivity, 1.5);
   assert.equal(sanitize({ adsSensitivity: -5 }).adsSensitivity, 0.3);
+});
+
+test('the ADS scale is the focal-length ratio, per weapon, not one shared number', () => {
+  // Measured before this: a single 0.7 multiplier for every weapon. The correct
+  // value is tan(hipFov/2)/tan(adsFov/2), which differs by weapon — the rifle
+  // zooms 1.82x and needs 0.550, the pistol 1.35x and needs 0.742. One number
+  // cannot be right for both, and 0.7 left the rifle 2.6x over-sensitive.
+  const rifle = adsSensitivityFor(78, 48);
+  const smg = adsSensitivityFor(78, 58);
+  const pistol = adsSensitivityFor(78, 62);
+
+  assert.ok(Math.abs(rifle - 0.5496) < 0.002, `rifle scale ${rifle.toFixed(4)}`);
+  assert.ok(Math.abs(smg - 0.6845) < 0.002, `smg scale ${smg.toFixed(4)}`);
+  assert.ok(Math.abs(pistol - 0.7420) < 0.002, `pistol scale ${pistol.toFixed(4)}`);
+
+  // More zoom must mean a smaller scale — the ordering is the point.
+  assert.ok(rifle < smg && smg < pistol, 'a bigger zoom must scale the mouse down further');
+
+  // The correction and the multiplier must be exact reciprocals of each other.
+  assert.ok(Math.abs(adsScaleFor(78, 48) * adsSensitivityFor(78, 48) - 1) < 1e-12);
+
+  // No ADS means no change at all.
+  assert.equal(adsSensitivityFor(78, 78), 1);
+  // Degenerate input must not produce NaN or a division blow-up.
+  assert.equal(adsSensitivityFor(78, 0), 1);
+  assert.equal(adsSensitivityFor(0, 48), 1);
+});
+
+test('the ADS scale ramps with the sight instead of snapping on the first frame', () => {
+  // Same class of bug as the accuracy bonus: a sensitivity that changes before
+  // the sight is up makes the aim feel like it slips mid-transition.
+  const game = freshGame(44);
+  game.pc.ads = true;
+  game.pc.adsBlend = 0;
+  addLookInput(game, 100, 0, 1.0, { adsSensitivity: 1, baseFov: 78 });
+  const partiallyAimed = Math.abs(game.pc.yaw);
+
+  const full = freshGame(44);
+  full.pc.ads = true;
+  full.pc.adsBlend = 1;
+  addLookInput(full, 100, 0, 1.0, { adsSensitivity: 1, baseFov: 78 });
+  const fullyAimed = Math.abs(full.pc.yaw);
+
+  const hip = freshGame(44);
+  addLookInput(hip, 100, 0, 1.0, { adsSensitivity: 1, baseFov: 78 });
+  const hipYaw = Math.abs(hip.pc.yaw);
+
+  assert.equal(partiallyAimed, hipYaw, 'at blend 0 the ADS scale must not apply at all');
+  assert.ok(fullyAimed < partiallyAimed, 'at blend 1 the scale must be applied');
 });

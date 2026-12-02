@@ -208,6 +208,13 @@ test('contacts do not survive into the next round', () => {
       changedAt = game.match.time;
     }
   }
+  // `round_start` is handled on this very tick. It used to be handled one phase
+  // later (the freeze branch returned before draining the event queue), so the
+  // previous round's markers stayed drawn through the whole freeze -- and the
+  // tactical map is on screen during the freeze. Check the boundary, not the
+  // tick after it.
+  assert.equal(game.match.phase, 'freeze', 'yeni raund FREEZE ile başlamalı');
+  assert.equal(game.contacts.length, 0, 'yeni raund başlarken temas listesi temizlenmeli');
   assert.ok(changed, 'raund hiç değişmedi — test bir şey kanıtlamıyor');
   if (process.env.DEBUG_TM) console.log('DEBUG changedAt', changedAt, 'round', game.match.round, 'phase', game.match.phase, 'contacts', JSON.stringify(game.contacts));
 

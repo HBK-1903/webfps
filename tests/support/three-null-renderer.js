@@ -21,6 +21,11 @@ export class WebGLRenderer {
   compile() {}
   dispose() {}
   clear() {}
+  // The real renderer has both; the app's two-pass draw calls them, and a shim
+  // missing them turns every frame into a TypeError that no assertion catches.
+  clearDepth() {}
+  clearColor() {}
+  autoClear = true;
   render(scene, camera) {
     this.renderCount += 1;
     globalThis.__renderCount = (globalThis.__renderCount || 0) + 1;

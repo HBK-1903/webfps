@@ -8,15 +8,34 @@ import { renderYaw } from './math.js';
 const SKIN = 0xc8b39a;
 const GEAR = 0x2b3940;
 const GUN = 0x1d2428;
+const FLASH = 0xffd08a;
+
+/**
+ * Shared rig materials, one per colour.
+ *
+ * Five actors per team and four colours on a rig meant 40 materials for what is
+ * 8 distinct colours: measured over `createRig`, 11 meshes / 5 materials / 9
+ * geometries per rig, so ten rigs cost 50 materials. The colours are constants,
+ * so the instances are shareable.
+ */
+const rigMaterials = new Map();
+function rigMaterial(color) {
+  let mat = rigMaterials.get(color);
+  if (!mat) {
+    mat = new THREE.MeshLambertMaterial({ color });
+    rigMaterials.set(color, mat);
+  }
+  return mat;
+}
 
 export function createRig(actor) {
   const teamColor = MATCH.teamColors[actor.team];
   const root = new THREE.Group();
 
-  const bodyMat = new THREE.MeshLambertMaterial({ color: GEAR });
-  const accentMat = new THREE.MeshLambertMaterial({ color: teamColor });
-  const skinMat = new THREE.MeshLambertMaterial({ color: SKIN });
-  const gunMat = new THREE.MeshLambertMaterial({ color: GUN });
+  const bodyMat = rigMaterial(GEAR);
+  const accentMat = rigMaterial(teamColor);
+  const skinMat = rigMaterial(SKIN);
+  const gunMat = rigMaterial(GUN);
 
   // torso
   const torso = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.62, 0.34), bodyMat);
@@ -63,7 +82,7 @@ export function createRig(actor) {
   weaponPivot.add(gunMag);
   const flash = new THREE.Mesh(
     new THREE.ConeGeometry(0.09, 0.28, 6),
-    new THREE.MeshBasicMaterial({ color: 0xffd08a, transparent: true, opacity: 0.9 }),
+    rigMaterial(FLASH),
   );
   flash.rotation.x = -Math.PI / 2;
   flash.position.z = -0.55;
@@ -158,11 +177,10 @@ export function updateRig(rig, actor, dt, time, isPlayer) {
 
 
 export function disposeRig(rig) {
+  // Geometries are per-rig and exclusive, so they go. Materials are shared
+  // across every rig of the same colour (see rigMaterial), so disposing them
+  // here would blank every other actor on the field.
   rig.traverse((o) => {
     if (o.geometry) o.geometry.dispose();
-    if (o.material) {
-      if (Array.isArray(o.material)) o.material.forEach((m) => m.dispose());
-      else o.material.dispose();
-    }
   });
 }

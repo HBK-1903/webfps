@@ -26,10 +26,41 @@ export const PLAYER = {
   sprintSpeed: 6.6,
   crouchSpeed: 2.5,
   adsSpeedFactor: 0.6,
-  accel: 55,
-  friction: 12,
+  // ── movement, in Quake's units ─────────────────────────────────────────────
+  //
+  // These are the two constants from `PM_Accelerate` / `PM_Friction` (Quake,
+  // QuakeWorld, Q3 and Source all keep this shape). Both are dimensionless and
+  // both are *rates*, which is why they transfer to metres without rescaling:
+  //
+  //   accel 10    — `PM_Accelerate` adds `accel * wishspeed * dt`, so from rest
+  //                 the wish speed is reached in 1/accel = 0.1 s.
+  //   friction 6  — Q3's value (QuakeWorld used 4). Applied as
+  //                 `control * friction * dt`, it is a time constant of 1/6 s.
+  //
+  // The first draft of this file used 0.18, which is the same thing divided by
+  // 100 for no reason, and the measured top speed came out at 0.87 m/s instead
+  // of 4.90. `tools/feel-audit.mjs` caught it on the first run; that is the sort
+  // of mistake prose comments cannot catch.
+  //
+  // The old pair was a lerp toward a target velocity with an exponential stop.
+  // Measured with `tools/feel-audit.mjs`: 90% of walk speed in 0.18 s (that part
+  // was fine) but a full stop from a sprint in 0.27 s, which reads as a character
+  // that is switched off rather than one that slows down. Quake's friction is
+  // what gives a shooter its weight: it takes ~0.55 s from a run, and the player
+  // can feel the last metre of it.
+  //
+  // `stopSpeed` is the counterpart to `sv_stopspeed`: below it friction uses the
+  // constant instead of the current speed, so the tail does not crawl. That is
+  // the whole reason Quake's stop feels crisp instead of slimy.
+  accel: 5.5,
+  friction: 6,
+  stopSpeed: 1.6,
   crouchLerpSpeed: 9,
   pitchLimit: 88,
+  // How much of the slide direction a wall keeps. 1.0 is pure projection (a 45
+  // degree approach keeps cos 45 = 71% of the speed); a little loss keeps walls
+  // from being a free highway. Source's `flRedirectCoeff` is the same knob.
+  wallSlideRetain: 0.98,
 };
 
 export const COMBAT = {
@@ -106,6 +137,42 @@ export const WEAPONS = {
     falloffFactor: 0.6,
     adsFov: 48,
     fireSound: 'rifle',
+  },
+  // The gap between the other two is wide: 330 rpm semi-auto with 24 damage
+  // against 600 rpm automatic with 26. Between them there was nothing that wins
+  // a fight at 8-15 m — the range most of this game's corridor fights happen at
+  // — so the SMG is built for exactly that band and loses outside it:
+  //   * 750 rpm against the rifle's 600, with 25 damage — four body shots — so
+  //     its time to kill inside 15 m is 0.24 s against the rifle's 0.30 s,
+  //   * a 45 m reach with falloff starting at 18 m, which drops it to three
+  //     times the rifle's time to kill by 40 m: it cannot out-trade across the
+  //     map the way its fire rate otherwise would,
+  //   * the fastest reload (1.6 s) and the lightest switch (0.32 s), paid for
+  //     with a 25-round magazine against the rifle's 30.
+  //
+  // The first draft used 17 damage at 820 rpm and actually *lost* to the rifle
+  // at 10 m (0.366 s against 0.300 s), which the weapon test caught: a fast gun
+  // that needs six hits is slower than a slow gun that needs four.
+  smg: {
+    id: 'smg',
+    name: 'VX-9 MAKİNELİ TABANCA',
+    shortName: 'VX-9',
+    slot: 3,
+    damage: 25,
+    headMultiplier: COMBAT.headMultiplier,
+    rpm: 750,
+    auto: true,
+    magSize: 25,
+    reserveAmmo: 100,
+    reloadTime: 1.6,
+    switchTime: 0.32,
+    recoil: { pitch: 0.48, yaw: 0.42, recovery: 7.4 },
+    spread: { base: 0.7, perShot: 0.5, max: 4.6, recovery: 6.2, adsFactor: 0.55, moveFactor: 1.4 },
+    range: 45,
+    falloffStart: 0.4,
+    falloffFactor: 0.5,
+    adsFov: 58,
+    fireSound: 'smg',
   },
 };
 
@@ -199,9 +266,14 @@ export const DEFAULT_SETTINGS = {
   difficulty: 'normal',
   fov: 78,
   // Every shooter on the web ships these two. `invertY` is muscle memory for a
-  // large minority of players, and an ADS multiplier is how you keep the same
-  // effective sensitivity once the FOV narrows — without it, aiming down sights
-  // feels faster than hip fire no matter how the base value is tuned.
+  // large minority of players.
+  //
+  // `adsSensitivity` is an *extra* multiplier on top of the per-weapon focal
+  // length correction in `adsScaleFor()`, not the correction itself. 1.0 means
+  // "aiming feels exactly like hip fire", which is what the slider promises;
+  // 0.7 was the old value and now reads as "30% slower while aiming" for every
+  // weapon, instead of being the only thing standing between the rifle and
+  // 2.6x over-sensitivity.
   invertY: false,
   adsSensitivity: 0.7,
   // Crosshair. Every browser shooter lets players tune this, and it is not

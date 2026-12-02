@@ -2,7 +2,7 @@
 // win conditions are identical for both sides.
 
 import { PLAYER, COMBAT } from './config.js';
-import { createLoadout, resetLoadout, activeWeapon } from './weapon.js';
+import { createLoadout, resetLoadout, activeWeapon, SLOT_ORDER } from './weapon.js';
 
 let nextId = 1;
 
@@ -61,7 +61,13 @@ export function resetActorForRound(actor, spawn) {
   actor.lastDamageAt = -999;
   actor.lastAttackerId = 0;
   resetLoadout(actor.loadout);
+  // Squad variety: bots are spread across the three weapons by slot index, so a
+  // team is not five identical rifles. The player always starts on the rifle.
+  // Weapons are ordered so the two rifles-per-team case is the default and the
+  // pistol falls to the last slot, which is also where the player would look
+  // for the backup sidearm.
   if (actor.brain) {
+    actor.loadout.current = SLOT_ORDER[actor.index % SLOT_ORDER.length];
     actor.brain.reset(spawn);
   }
 }

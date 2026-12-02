@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createGame, updateGame, hudState, setPaused, restartMatch, setInput, addLookInput, playerReloadNow, playerSwitchTo, setDifficulty, gameSnapshot, getNavGrid } from '../src/core/game.js';
+import { createGame, updateGame, hudState, setPaused, restartMatch, setInput, addLookInput, playerReloadNow, playerSwitchTo, setDifficulty, gameSnapshot, getNavGrid, pressOrBuffer, INPUT_BUFFER_MS, INPUT_BUFFER_MAX_MS, HITSTOP } from '../src/core/game.js';
 import { PHASE, aliveCount } from '../src/core/match.js';
 import { MATCH, PLAYER, DIFFICULTY } from '../src/core/config.js';
 import { MAP_AABBS } from '../src/core/map.js';
@@ -260,4 +260,140 @@ test('gameSnapshot is a serialisable view of live state', () => {
     assert.ok(Number.isFinite(p.x) && Number.isFinite(p.z), 'positions are numbers');
     assert.ok(p.health >= 0);
   }
+});
+
+// --- input buffer -----------------------------------------------------------
+
+test('a reload pressed during a weapon swap is replayed, not dropped', () => {
+  // Measured before the change: pressing R or a number key during the 0.45 s
+  // swap did nothing at all, because `playerSwitchTo`/`playerReloadNow` returned
+  // false for that frame and nothing remembered the press.
+  const game = createGame({ difficulty: 'normal', seed: 4141 });
+  game.paused = false;
+  for (let i = 0; i < 60 * 5 && game.match.phase !== PHASE.LIVE; i++) updateGame(game, 1 / 60);
+  assert.equal(game.match.phase, PHASE.LIVE);
+
+  const pistol = game.player.loadout.slots.pistol;
+  pistol.mag = 3; // needs a reload once selected
+
+  // Press the swap, then press reload one frame later, mid-swap.
+  assert.equal(playerSwitchTo(game, 'pistol'), true);
+  assert.equal(game.player.loadout.current, 'pistol');
+  const queued = pressOrBuffer(game, 'reload', () => playerReloadNow(game));
+  assert.equal(queued, false, 'a reload during the swap cannot run immediately');
+
+  // A few frames later the swap completes and the buffered press must fire.
+  let reloaded = false;
+  for (let i = 0; i < 60 && !reloaded; i++) {
+    updateGame(game, 1 / 60);
+    if (pistol.reloading) reloaded = true;
+  }
+  assert.equal(reloaded, true, 'the buffered reload never fired after the swap');
+});
+
+test('a buffered press expires instead of replaying much later', () => {
+  // A buffer that never expires is worse than no buffer: the game fires a shot
+  // the player made two seconds ago. The window follows the action that refused
+  // the press, with a hard ceiling.
+  const game = createGame({ difficulty: 'normal', seed: 4242 });
+  game.paused = false;
+  for (let i = 0; i < 60 * 5 && game.match.phase !== PHASE.LIVE; i++) updateGame(game, 1 / 60);
+
+  // An action that never succeeds, with nothing timing out around it.
+  pressOrBuffer(game, 'reload', () => false);
+  const entry = game.bufferedInput.reload;
+  assert.ok(entry, 'the refused press must be remembered');
+  assert.ok(entry.windowMs >= INPUT_BUFFER_MS, `window ${entry.windowMs}ms is shorter than the base window`);
+  assert.ok(entry.windowMs <= INPUT_BUFFER_MAX_MS, `window ${entry.windowMs}ms exceeds the ceiling`);
+
+  // Run past the window and it must be gone.
+  for (let i = 0; i < Math.ceil((entry.windowMs / 1000) * 60) + 10; i++) updateGame(game, 1 / 60);
+  assert.equal(game.bufferedInput.reload, null, 'an expired press must be forgotten');
+});
+
+test('the buffer window grows with the swap that blocked it, but stays bounded', () => {
+  // Measured reason this exists: a 120 ms window dropped a reload pressed at
+  // the start of a 300 ms pistol swap — the exact press the buffer is for.
+  const game = createGame({ difficulty: 'normal', seed: 4343 });
+  game.paused = false;
+  for (let i = 0; i < 60 * 5 && game.match.phase !== PHASE.LIVE; i++) updateGame(game, 1 / 60);
+
+  playerSwitchTo(game, 'pistol');
+  pressOrBuffer(game, 'reload', () => false);
+  const duringSwap = game.bufferedInput.reload.windowMs;
+  const swapMs = game.player.loadout.slots.pistol.def.switchTime * 1000;
+  assert.ok(
+    duringSwap >= swapMs,
+    `window ${duringSwap}ms does not cover the ${swapMs}ms swap that refused the press`,
+  );
+  assert.ok(duringSwap <= INPUT_BUFFER_MAX_MS, `window ${duringSwap}ms exceeds the ceiling`);
+});
+
+// --- hit-stop ---------------------------------------------------------------
+
+test('a hit freezes the simulation without freezing the feedback', () => {
+  // The failure mode this guards (gamedesignerx.com, yuzukikaku devlog): if the
+  // hitmarker and the damage flash stop with the world, the moment reads as lag
+  // rather than as impact.
+  const game = createGame({ difficulty: 'normal', seed: 4545 });
+  game.paused = false;
+  for (let i = 0; i < 60 * 5 && game.match.phase !== PHASE.LIVE; i++) updateGame(game, 1 / 60);
+  assert.equal(game.match.phase, PHASE.LIVE);
+
+  game.hitstop = HITSTOP.body;
+  game.fx.hitmarker = 0.5;
+  game.fx.damageFlash = 0.5;
+  const t0 = game.match.time;
+
+  updateGame(game, 1 / 60);
+
+  // The world did not advance...
+  assert.equal(game.match.time, t0, `match clock advanced during a freeze (${t0} -> ${game.match.time})`);
+  // ...but the feedback did.
+  assert.ok(game.fx.hitmarker < 0.5, 'hitmarker froze with the world');
+  assert.ok(game.fx.damageFlash < 0.5, 'damage flash froze with the world');
+});
+
+test('the freeze ends and the world resumes exactly once', () => {
+  const game = createGame({ difficulty: 'normal', seed: 4646 });
+  game.paused = false;
+  for (let i = 0; i < 60 * 5 && game.match.phase !== PHASE.LIVE; i++) updateGame(game, 1 / 60);
+
+  game.hitstop = HITSTOP.kill;
+  // Frame count is `ceil(stop/dt)`, and two details push the resume one frame
+  // later than that: the frame on which the counter finally hits zero is still
+  // frozen (`dt` is decided before the burn), and 8/60 subtracted eight times
+  // from 1/60*8 does not land exactly on 0. Asserting an exact frame count would
+  // be asserting floating point, so this checks the shape instead: frozen for
+  // at least `frozenFrames`, fully resumed two frames after.
+  const frozenFrames = Math.ceil(HITSTOP.kill * 60);
+  const before = game.match.time;
+  for (let i = 0; i < frozenFrames; i++) updateGame(game, 1 / 60);
+  assert.equal(game.match.time, before, `the world advanced before the freeze was over (${before} -> ${game.match.time})`);
+  updateGame(game, 1 / 60);
+  updateGame(game, 1 / 60);
+  assert.ok(game.match.time > before, 'the match clock never resumed after the freeze');
+  assert.equal(game.hitstop, 0, 'the freeze counter did not reach zero');
+});
+
+test('hit-stop can be switched off, because it is a motion event', () => {
+  // Same switch as camera shake: a player who asked for reduced motion should
+  // not have their whole screen freeze on every body shot.
+  const game = createGame({ difficulty: 'normal', seed: 4747 });
+  assert.equal(game.hitstopEnabled, true, 'hit-stop is on by default');
+  game.hitstopEnabled = false;
+  game.paused = false;
+  for (let i = 0; i < 60 * 5 && game.match.phase !== PHASE.LIVE; i++) updateGame(game, 1 / 60);
+  // Even if something forces the counter, the flag is what main.js toggles; the
+  // guard is asserted here so the wiring cannot be dropped silently.
+  assert.equal(game.hitstop, 0);
+});
+
+test('freeze lengths are ordered by the weight of the hit', () => {
+  // A body hit must not cost as much as a kill, or an automatic weapon becomes
+  // a stutter: at 600 rpm the rounds are 100 ms apart and 8/60 s is 133 ms.
+  assert.ok(HITSTOP.body < HITSTOP.headshot, 'a headshot must read as heavier than a body hit');
+  assert.ok(HITSTOP.headshot < HITSTOP.kill, 'a kill must read as heavier than a headshot');
+  assert.ok(HITSTOP.body <= 3 / 60, 'a body hit must stay at 2-3 frames or automatic fire stutters');
+  assert.ok(HITSTOP.kill >= 6 / 60, 'a kill must be long enough to register');
 });

@@ -2,7 +2,7 @@
 // match end), input, pointer lock and the render loop. All gameplay lives in
 // src/core and is driven exclusively through updateGame().
 
-import { GAME_TITLE, GAME_VERSION, WEAPONS, DIFFICULTY } from './core/config.js';
+import { GAME_TITLE, GAME_VERSION, DIFFICULTY } from './core/config.js';
 import { MAPS, getMap } from './core/maps/index.js';
 import {
   loadCareer,
@@ -22,6 +22,8 @@ import {
   setInput,
   playerReloadNow,
   playerSwitchTo,
+  cycleWeapon,
+  pressOrBuffer,
   playerToggleAds,
   drainSounds,
   gameSnapshot,
@@ -30,7 +32,7 @@ import {
   spectateCamera,
 } from './core/game.js';
 import { eyePoint } from './core/actor.js';
-import { createScene, resizeScene, applyQuality, setWorldMap } from './render/scene.js';
+import { createScene, resizeScene, applyQuality, setWorldMap, renderFrame, worldFovForWeapon } from './render/scene.js';
 import { createRig, updateRig, disposeRig } from './render/actorRigs.js';
 import {
   createViewModel,
@@ -108,7 +110,10 @@ function boot() {
   // Built with the saved map already: the menu's own preview would otherwise
   // show the default map behind a picker that says otherwise.
   app.scene = createScene(canvas, app.settings.quality, getMap(app.settings.map));
-  app.viewmodel = createViewModel(app.scene.camera);
+  // The gun is parented to the *viewmodel* camera, not the world camera: it is
+  // drawn in its own pass at a fixed FOV so narrowing the world FOV for ADS does
+  // not magnify it. See renderFrame() in render/scene.js.
+  app.viewmodel = createViewModel(app.scene.vmCamera);
   app.fx = createFx(app.scene.camera);
   app.scene.scene.add(app.fx.group);
 
@@ -227,6 +232,9 @@ function startMatchFlow(difficulty) {
   // skips every game-scoped option (`if (app.game)`). Without this line a saved
   // "screen shake off" was silently ignored and came back on at the first match.
   app.game.shake = app.settings.shake;
+  // Hit-stop is a full-frame freeze, so it follows the same switch as shake:
+  // players who ask for less motion get neither.
+  app.game.hitstopEnabled = app.settings.shake;
   app.rigs.clear();
   for (const actor of app.game.match.actors) {
     if (actor.isPlayer) continue;
@@ -608,6 +616,7 @@ function applySettings(s, { persist = true } = {}) {
   app.audio.setVolume(s.volume);
   applyQuality(app.scene, s.quality);
   if (app.game) app.game.shake = s.shake;
+  if (app.game) app.game.hitstopEnabled = s.shake;
   applyCrosshair(document.getElementById('crosshair'), s);
   if (persist) saveSettings(s);
   syncSettingsUI(s);
@@ -915,13 +924,31 @@ function bindInput(canvas) {
 
     switch (e.code) {
       case 'KeyR':
-        playerReloadNow(app.game); // the sound comes back through drainSounds
+        // A reload pressed during a weapon swap used to be dropped on the floor.
+        // `pressOrBuffer` runs it now or replays it within INPUT_BUFFER_MS.
+        // The sound comes back through drainSounds either way.
+        pressOrBuffer(app.game, 'reload', () => playerReloadNow(app.game));
         break;
       case 'Digit1':
-        if (playerSwitchTo(app.game, 'pistol')) app.audio.play('switch');
+        pressOrBuffer(app.game, 'switch', () => {
+          if (!playerSwitchTo(app.game, 'pistol')) return false;
+          app.audio.play('switch');
+          return true;
+        });
         break;
       case 'Digit2':
-        if (playerSwitchTo(app.game, 'rifle')) app.audio.play('switch');
+        pressOrBuffer(app.game, 'switch', () => {
+          if (!playerSwitchTo(app.game, 'rifle')) return false;
+          app.audio.play('switch');
+          return true;
+        });
+        break;
+      case 'Digit3':
+        pressOrBuffer(app.game, 'switch', () => {
+          if (!playerSwitchTo(app.game, 'smg')) return false;
+          app.audio.play('switch');
+          return true;
+        });
         break;
       default:
         break;
@@ -1002,6 +1029,7 @@ function bindInput(canvas) {
     if (!isPointerLocked()) return;
     addLookInput(app.game, e.movementX || 0, e.movementY || 0, app.settings.sensitivity, {
       adsSensitivity: app.settings.adsSensitivity,
+      baseFov: app.settings.fov,
       invertY: app.settings.invertY,
     });
     addSway(app.viewmodel, e.movementX || 0, e.movementY || 0);
@@ -1012,8 +1040,10 @@ function bindInput(canvas) {
     (e) => {
       if (app.state !== 'playing' || !app.game) return;
       e.preventDefault();
-      const next = app.game.player.loadout.current === 'rifle' ? 'pistol' : 'rifle';
-      if (playerSwitchTo(app.game, next)) app.audio.play('switch');
+      // Wheel walks the slot order instead of toggling a hardcoded pair, so a
+      // third weapon needed no change here.
+      const next = cycleWeapon(app.game.player.loadout, e.deltaY > 0 ? 1 : -1);
+      if (next) app.audio.play('switch');
     },
     { passive: false },
   );
@@ -1087,6 +1117,14 @@ function showToast(text, ms = 1800) {
   toastTimer = ms / 1000;
 }
 
+/**
+ * Which audio sample each weapon fires. The weapon definitions already carry a
+ * `fireSound` field, but it is the *world* sound of the weapon; the player's own
+ * shot has a different mix (near, no attenuation). Kept as a table so adding a
+ * weapon does not need another ternary in the mixer.
+ */
+const SHOT_SOUND = { pistol: 'shot_pistol', rifle: 'shot_rifle', smg: 'shot_smg' };
+
 // ---------------------------------------------------------------- loop ---
 let lastTime = performance.now();
 let fpsAccum = 0;
@@ -1144,7 +1182,7 @@ function afterGameUpdate(dt) {
           if (d > 6) {
             app.audio.play('tail', { distance: d, pan: place.pan });
           } else {
-            app.audio.play(s.weapon === 'pistol' ? 'shot_pistol' : 'shot_rifle', { distance: d, pan: place.pan });
+            app.audio.play(s.weapon === 'pistol' ? 'shot_pistol' : s.weapon === 'smg' ? 'shot_smg' : 'shot_rifle', { distance: d, pan: place.pan });
           }
         }
         break;
@@ -1191,7 +1229,7 @@ function afterGameUpdate(dt) {
   if (game.stats.shots > app.lastShots) {
     app.lastShots = game.stats.shots;
     triggerMuzzleFlash(app.viewmodel);
-    app.audio.play(game.player.loadout.current === 'pistol' ? 'shot_pistol' : 'shot_rifle');
+    app.audio.play(SHOT_SOUND[game.player.loadout.current] || 'shot_rifle');
     if (game.fx.hitmarkerKill) app.audio.play('kill');
   }
   setReloadVisual(app.viewmodel, snap.reloadProgress);
@@ -1255,9 +1293,10 @@ function renderGame(dt) {
   }
 
   // FOV blend between hip and ADS.
-  const w = WEAPONS[game.player.loadout.current];
   const baseFov = app.settings.fov;
-  const targetFov = game.pc.ads ? w.adsFov : baseFov;
+  // One source of truth for the zoom: the viewmodel has its own fixed FOV, so
+  // this is the *only* thing that should change the world projection.
+  const targetFov = worldFovForWeapon(game.player.loadout.current, game.pc.adsBlend, baseFov);
   camera.fov += (targetFov - camera.fov) * Math.min(1, 12 * dt);
   camera.updateProjectionMatrix();
 
@@ -1301,7 +1340,7 @@ function renderGame(dt) {
   });
 
   syncFx(app.fx, game.fx);
-  app.scene.renderer.render(app.scene.scene, camera);
+  renderFrame(app.scene, camera);
 }
 
 /**
@@ -1511,6 +1550,10 @@ function renderMenuScene(dt) {
   camera.fov = 62;
   camera.updateProjectionMatrix();
   app.viewmodel.root.visible = false;
+  // `autoClear` is off because the in-game frame is drawn in two passes.
+  // The menu has only one, so it clears explicitly rather than inheriting
+  // whatever the last frame left in the buffer.
+  renderer.clear();
   renderer.render(scene, camera);
 }
 

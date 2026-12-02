@@ -60,6 +60,46 @@ function buildRifle() {
   return { group: g, flash };
 }
 
+/**
+ * The SMG: a shorter receiver than the rifle with the magazine as a forward grip,
+ * which is what separates its silhouette at a glance. Sights sit at the same
+ * 0.075 as the rifle because it uses the rifle's rear/front pair — the ADS code
+ * looks the sight height up per weapon, so a different height would need its own
+ * entry in SIGHT_HEIGHT, not a different model origin.
+ */
+function buildSmg() {
+  const g = new THREE.Group();
+  const body = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.085, 0.34), MAT());
+  body.position.set(0, 0, -0.13);
+  const handguard = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.05, 0.16), MAT_ACCENT());
+  handguard.position.set(0, 0.004, -0.36);
+  const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.011, 0.1, 6), MAT_ACCENT());
+  barrel.rotation.x = Math.PI / 2;
+  barrel.position.set(0, 0.006, -0.47);
+  // Magazine doubles as the foregrip and hangs forward, unlike the rifle's.
+  const mag = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.19, 0.06), MAT_ACCENT());
+  mag.position.set(0, -0.12, -0.3);
+  mag.rotation.x = 0.08;
+  const grip = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.11, 0.055), MAT());
+  grip.position.set(0, -0.085, 0.015);
+  grip.rotation.x = -0.3;
+  // No shoulder stock. The rifle's 18 cm stock sits ~30 cm from the eye and at
+  // that distance a box that deep covers a quarter of the frame; on a machine
+  // pistol it also read as a second gun floating beside the receiver. This
+  // receiver simply ends short of the camera, which is what the real silhouette
+  // does too.
+  const rail = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.014, 0.2), MAT_ACCENT());
+  rail.position.set(0, 0.052, -0.15);
+  const sightRear = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.03, 0.018), MAT_ACCENT());
+  sightRear.position.set(0, 0.075, -0.045);
+  const sightFront = new THREE.Mesh(new THREE.BoxGeometry(0.013, 0.03, 0.011), MAT_ACCENT());
+  sightFront.position.set(0, 0.075, -0.4);
+  const flash = muzzleFlash();
+  flash.position.set(0, 0.006, -0.53);
+  g.add(body, handguard, barrel, mag, grip, rail, sightRear, sightFront, flash);
+  return { group: g, flash };
+}
+
 function muzzleFlash() {
   const m = new THREE.Mesh(
     new THREE.SphereGeometry(0.055, 6, 4),
@@ -82,7 +122,7 @@ const HIP = new THREE.Vector3(0.19, -0.19, -0.42);
  * centre of the screen - about 1.2 m of miss at 30 m.
  */
 // Pistol: the single sight blade on the slide top (0.038), not the rifle's rail.
-const SIGHT_HEIGHT = { rifle: 0.075, pistol: 0.038 };
+const SIGHT_HEIGHT = { rifle: 0.075, smg: 0.075, pistol: 0.038 };
 
 /** ADS position that puts the iron sights dead centre for a given weapon. */
 function adsPosition(id) {
@@ -96,7 +136,8 @@ export function createViewModel(camera) {
 
   const pistol = buildPistol();
   const rifle = buildRifle();
-  root.add(pistol.group, rifle.group);
+  const smg = buildSmg();
+  root.add(pistol.group, rifle.group, smg.group);
 
   const flashLight = new THREE.PointLight(0xffcf8a, 0, 6, 2);
   flashLight.position.set(0.1, -0.05, -0.7);
@@ -124,6 +165,7 @@ export function createViewModel(camera) {
     camera,
     pistol,
     rifle,
+    smg,
     flashLight,
     current: 'rifle',
     flashTimer: 0,
@@ -140,13 +182,15 @@ export function createViewModel(camera) {
 }
 
 export function setViewModelWeapon(state, id) {
+  if (!state[id]) return; // unknown weapon: keep whatever is in hand
   state.current = id;
-  state.pistol.group.visible = id === 'pistol';
-  state.rifle.group.visible = id === 'rifle';
+  for (const key of ['pistol', 'rifle', 'smg']) {
+    if (state[key]) state[key].group.visible = key === id;
+  }
 }
 
 export function triggerMuzzleFlash(state) {
-  const w = state.current === 'rifle' ? state.rifle : state.pistol;
+  const w = state[state.current] || state.rifle;
   state.flashTimer = 0.045;
   w.flash.visible = true;
   w.flash.rotation.z = Math.random() * Math.PI;
@@ -155,6 +199,22 @@ export function triggerMuzzleFlash(state) {
   state.kick = 1;
   state.kickRot = 1;
 }
+
+/**
+ * How fast the weapon drifts back to rest once the mouse stops, in units/s of
+ * `sway`. At the clamp of 0.05 this settles in about a second, which reads as
+ * the weapon having weight without making the player wait for it.
+ *
+ * There was no decay at all before: `applyPose` added sway to the pose every
+ * frame and never subtracted anything, so one flick of the mouse left the gun
+ * permanently offset. Measured with a 4-second hold at 0.5 s steps, sway stayed
+ * at 0.0500 the whole time. At ADS that is a sight 20 px right and 42 px below
+ * the crosshair that never comes back — while the bullets keep coming out of the
+ * camera axis, because the shot direction is `pc.yaw/pitch` and the viewmodel is
+ * cosmetic. A sight that does not match the bullets is the one bug this file
+ * exists to prevent.
+ */
+const SWAY_DECAY = 3.2;
 
 export function addSway(state, dx, dy) {
   state.sway.x += dx * 0.00035;
@@ -174,12 +234,17 @@ export function applyPose(state, { speedFactor, adsBlend, dt, sprinting }) {
   // which keeps the sight from ever leading the cone). The literal 14 used to be
   // an independent rate that had nothing to do with the shooting code.
   state.adsBlend += (adsBlend - state.adsBlend) * Math.min(1, PLAYER.adsLerpSpeed * dt);
-  const w = state.current === 'rifle' ? state.rifle : state.pistol;
+  const w = state[state.current] || state.rifle;
   const hip = HIP.clone();
   const ads = adsPosition(state.current);
   if (state.current === 'pistol') {
     hip.set(0.16, -0.17, -0.4);
-    ads.z = -0.34;
+    // The pistol sat 34 cm from the eye when aimed, which at the viewmodel FOV
+    // covered 59.1% of the reticle square — the sight was centred but you could
+    // barely see around it. Measured at 8 cm further back: 59.1% -> 36.4%, which
+    // also brings the slide into the frame instead of filling it. The sight
+    // height is unchanged, so the aiming plane still lands on the axis.
+    ads.z = -0.42;
   }
   const target = hip.clone().lerp(ads, state.adsBlend);
   // Sprint lowers the weapon so it doesn't block the view.
@@ -188,13 +253,25 @@ export function applyPose(state, { speedFactor, adsBlend, dt, sprinting }) {
     target.x += 0.03;
     target.z += 0.04;
   }
+  // Sway decays back to rest whenever the mouse is not moving. Aims down sights
+  // reduce the amplitude (below) *and* the decay is what makes the reduction
+  // mean anything: without it the residual offset just sits there.
+  const decay = Math.max(0, 1 - SWAY_DECAY * dt);
+  state.sway.x *= decay;
+  state.sway.y *= decay;
+
   // Bob + sway.
   state.bob += dt * (5 + speedFactor * 7);
   const bobAmt = (1 - state.adsBlend * 0.8) * speedFactor;
   target.x += Math.sin(state.bob) * 0.012 * bobAmt;
   target.y += Math.abs(Math.cos(state.bob)) * 0.012 * bobAmt;
-  target.x += state.sway.x * (1 - state.adsBlend * 0.7);
-  target.y += state.sway.y * (1 - state.adsBlend * 0.7);
+  // ADS damps sway to 20%. Measured with tools/viewmodel-audit.mjs: at 30%
+  // damping (the old 0.7) a flick of the mouse covered 59.1% of the reticle
+  // square with the gun. Sources put the target reduction at 50-80%
+  // (mocaponline.com first-person animation guide); 80% is the top of that band
+  // and is what keeps the sights usable while still feeling physical.
+  target.x += state.sway.x * (1 - state.adsBlend * 0.8);
+  target.y += state.sway.y * (1 - state.adsBlend * 0.8);
   // Recoil kick decays.
   state.kick = Math.max(0, state.kick - dt * 9);
   target.z += state.kick * 0.05 * (1 - state.adsBlend * 0.5);

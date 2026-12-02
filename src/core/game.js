@@ -9,7 +9,10 @@ import { raycastBoxes } from './collision.js';
 import { createMatch, startMatch, updateMatch, matchSnapshot, drainEvents, aliveCount, playerActor, registerDamage, PHASE } from './match.js';
 import { createPlayerController, updatePlayer, playerTryFire, playerReload, playerSwitch, playerReleaseTrigger, addLook, stopPlayerWeapon } from './player.js';
 import { createBrain, createCoordinator, assignLanes, updateBot, BOT_STATE, refreshHuntZones } from './bot.js';
-import { activeWeapon, ammoInfo, releaseTrigger } from './weapon.js';
+import { activeWeapon, ammoInfo, releaseTrigger, cycleWeapon } from './weapon.js';
+
+// Re-exported so the UI layer has one import for player-facing actions
+export { cycleWeapon };
 import { eyePoint } from './actor.js';
 import { notifyHit, hearSound, canSee } from './bot.js';
 // Pure geometry, no THREE and no DOM: safe to import from the core layer.
@@ -113,6 +116,19 @@ export function createGame({
     seedForBrains: seed,
     paused: false,
     started: false,
+    // Buffered player inputs (see INPUT_BUFFER_MS). One slot per channel; a
+    // channel holds at most one pending press so a mashed key cannot fire a
+    // queue of shots the player did not aim.
+    bufferedInput: { reload: null, switch: null },
+    time: 0,
+    // Remaining hit-stop, in seconds. The simulation is held still while this
+    // is above zero but the *feedback* (hitmarker, damage flash, camera shake)
+    // keeps decaying on real time, so a freeze reads as weight, not as lag.
+    hitstop: 0,
+    // A freeze is a vestibular event: main.js turns this off when the player
+    // asks for reduced motion. Kept on the game state (not read from the DOM
+    // here) so headless sims stay deterministic.
+    hitstopEnabled: true,
     fx: createFxState(),
     input: { forward: 0, right: 0, sprint: false, crouch: false, fire: false, ads: false },
     adsTarget: 0,
@@ -268,22 +284,68 @@ function pruneContacts(game) {
 }
 
 /**
+ * The ADS scale factor for a world FOV pair, so that a target on screen moves
+ * the same distance under the crosshair whether or not the player is aiming.
+ *
+ * This is the focal-length ratio, `tan(hipFov/2) / tan(adsFov/2)`, the standard
+ * derivation used by every shooter with a scoped-sensitivity setting (Quake's
+ * `cg_zoomSensitivity`, CS2's `zoom_sensitivity_ratio`, and the senscalc
+ * converters). With the shipped FOVs the *correct* multiplier is nowhere near
+ * one value:
+ *
+ *   rifle  78 -> 48 : zoom 1.82x, correct scale 0.550
+ *   smg    78 -> 58 : zoom 1.50x, correct scale 0.668
+ *   pistol 78 -> 62 : zoom 1.35x, correct scale 0.742
+ *
+ * The game had a single setting (0.7) for all three, which left the rifle about
+ * 2.6x more sensitive than it should be and the pistol nearly right. The
+ * setting is now a *user preference on top of* the correct per-weapon value:
+ * 1.0 means "feels exactly like hip fire", which is what people expect from a
+ * slider called "ADS sensitivity", and 0.7 pulls everything 30% slower.
+ */
+export function adsScaleFor(hipFov, adsFov) {
+  const t = (deg) => Math.tan((deg * Math.PI) / 360);
+  if (!(adsFov > 0) || !(hipFov > 0)) return 1;
+  // NOTE the direction: narrowing the FOV widens the on-screen size of the world
+  // by tan(hip/2)/tan(ads/2), so a target moves *further* per mouse count, not
+  // less. That ratio is the correction to apply (1.82x for the rifle), not its
+  // reciprocal. Getting this backwards makes aiming down sights sluggish instead
+  // of matched, which is exactly the bug the assertion in the test caught.
+  return t(hipFov) / t(adsFov);
+}
+
+/**
+ * The correction as a sensitivity *multiplier*: the reciprocal of the zoom.
+ * Rifle 78 -> 48 gives 0.550, meaning the mouse turns 55% as far per pixel.
+ */
+export function adsSensitivityFor(hipFov, adsFov) {
+  return 1 / adsScaleFor(hipFov, adsFov);
+}
+
+/**
  * Apply a mouse delta to the camera.
  *
  * @param {object} opts
- * @param {number} [opts.adsSensitivity] multiplier while aiming down sights
+ * @param {number} [opts.adsSensitivity] extra multiplier while aiming down sights
+ * @param {number} [opts.baseFov] the player's hip-fire FOV setting
  * @param {boolean} [opts.invertY] flip the vertical axis
  *
- * The ADS multiplier exists because narrowing the FOV makes the same mouse
- * movement cover less of the screen: without it, aiming down sights feels
- * faster than hip fire however the base sensitivity is tuned.
+ * The ADS scaling exists because narrowing the FOV makes the same mouse movement
+ * cover less of the screen. See `adsScaleFor` for why the per-weapon value is
+ * computed rather than configured.
  */
-export function addLookInput(game, dxPixels, dyPixels, sensitivity, { adsSensitivity = 1, invertY = false } = {}) {
+export function addLookInput(game, dxPixels, dyPixels, sensitivity, { adsSensitivity = 1, baseFov = 78, invertY = false } = {}) {
   if (game.paused) return;
   if (!game.player.alive) return;
   // 0.022 deg per pixel at sensitivity 1 is a comfortable desktop default.
   let scale = 0.022 * sensitivity;
-  if (game.pc.ads) scale *= adsSensitivity;
+  if (game.pc.ads) {
+    const w = activeWeapon(game.player.loadout);
+    // Blend between hip and aimed scale by the same value the viewmodel uses, so
+    // the sensitivity changes exactly as fast as the sight comes up.
+    const full = adsSensitivityFor(baseFov, w.def.adsFov);
+    scale *= (1 + (full - 1) * game.pc.adsBlend) * adsSensitivity;
+  }
   addLook(game.pc, dxPixels * scale, invertY ? -dyPixels * scale : dyPixels * scale);
 }
 
@@ -295,6 +357,99 @@ export function setInput(game, patch) {
 export function playerReloadNow(game) {
   if (game.match.phase !== PHASE.LIVE || !game.player.alive) return false;
   return playerReload(game.pc);
+}
+
+/**
+ * Hit-stop: how long the simulation is held still on impact, in seconds.
+ *
+ * Measured feedback tables put a light hit at 2-3 frames and a kill at 12-20
+ * (gamedesignerx.com/blog/hit-feedback-in-frames). This game fires up to
+ * 600 rpm, so a 5-frame stop on every body shot would turn an automatic weapon
+ * into a stutter. The values below are chosen for *this* fire rate.
+ *
+ * Freezing only the attacker reads as spongey and freezing only the victim
+ * reads as swinging through butter; freezing both reads as a collision, and
+ * holding the victim slightly longer sells it as a stun. Shake, flash and the
+ * hitmarker keep running on real time during the freeze — if they stop too, the
+ * moment reads as lag rather than impact (yuzukikaku.itch.io devlog).
+ */
+export const HITSTOP = {
+  body: 2 / 60,
+  headshot: 6 / 60,
+  kill: 8 / 60,
+};
+
+/**
+ * How long a refused press stays valid, on top of whatever blocked it.
+ *
+ * 120 ms is the consensus window in the sources (gamejuice.co.uk 100-150,
+ * Wratilabs 100, mygamedesign.com 150). It is *not* the whole story here:
+ * measured against the shipped weapon values it was far too short to be useful,
+ * because the thing most often blocking a press is the weapon swap itself
+ * (0.3 s pistol, 0.45 s rifle). A press made at the start of a swap was dropped
+ * 120 ms in — the exact case the buffer exists for.
+ *
+ * So the window is `max(this, remaining time of the blocking action)`: the press
+ * survives precisely as long as the thing that refused it, and never much
+ * longer. Capping the total keeps a press from firing seconds later, which is
+ * the usual way input buffering turns into "the game shot on its own".
+ */
+export const INPUT_BUFFER_MS = 120;
+
+/** Hard ceiling on a buffered press, whatever the blocking action claims. */
+export const INPUT_BUFFER_MAX_MS = 600;
+
+/**
+ * Remaining time of whatever is currently stopping the player from acting:
+ * a weapon swap or a reload. Both are timed and both refuse everything else
+ * while they run.
+ */
+function blockingTime(w) {
+  if (!w) return 0;
+  if (w.switching) return Math.max(0, w.switchTimer || 0);
+  if (w.reloading) return Math.max(0, w.reloadTimer || 0);
+  return 0;
+}
+
+/**
+ * Run `act` now, or remember it if the game cannot act on it yet.
+ *
+ * The rule that matters, stated by both Wratilabs and quodsoler: try the live
+ * path first, only queue on failure, and clear the queue the moment a live press
+ * acts — otherwise one click fires twice.
+ *
+ * @returns {boolean} true when it ran immediately
+ */
+export function pressOrBuffer(game, channel, act) {
+  if (act()) {
+    game.bufferedInput[channel] = null;
+    return true;
+  }
+  const blockedMs = blockingTime(activeWeapon(game.player.loadout)) * 1000;
+  const windowMs = Math.min(INPUT_BUFFER_MAX_MS, Math.max(INPUT_BUFFER_MS, blockedMs + INPUT_BUFFER_MS));
+  game.bufferedInput[channel] = { act, at: game.time ?? 0, windowMs };
+  return false;
+}
+
+/**
+ * Replay any buffered press that has become actionable, oldest first, one per
+ * call. Called once per tick before the weapon is updated, so a press made
+ * during a swap lands on the first frame the new weapon is ready.
+ */
+function drainInputBuffer(game, dt) {
+  const now = (game.time = (game.time ?? 0) + dt);
+  for (const channel of Object.keys(game.bufferedInput)) {
+    const entry = game.bufferedInput[channel];
+    if (!entry) continue;
+    if ((now - entry.at) * 1000 > (entry.windowMs ?? INPUT_BUFFER_MS)) {
+      game.bufferedInput[channel] = null;
+      continue;
+    }
+    if (entry.act()) {
+      // Consumed. Anything else queued for this channel is now stale.
+      game.bufferedInput[channel] = null;
+    }
+  }
 }
 
 export function playerSwitchTo(game, slotId) {
@@ -309,9 +464,23 @@ export function playerToggleAds(game, on) {
 
 /** Main tick. `dt` is real seconds; the game freezes itself while paused. */
 export function updateGame(game, dtRaw) {
-  const dt = Math.min(dtRaw, 0.05); // clamp to keep physics stable on hitches
+  const dtReal = Math.min(dtRaw, 0.05); // clamp to keep physics stable on hitches
   const { match, fx } = game;
   if (game.paused) return { phaseChanged: false };
+
+  // --- hit-stop ---------------------------------------------------------
+  // Burn the freeze using real time, then hand the simulation either a zero
+  // step or a fully-driven one. Feedback timers below are advanced with
+  // `dtReal` unconditionally so they do not stall with the world.
+  let dt = dtReal;
+  if (game.hitstop > 0) {
+    game.hitstop = Math.max(0, game.hitstop - dtReal);
+    dt = 0;
+  }
+  fx.hitstop = game.hitstop;
+  // Feedback that must survive the freeze.
+  fx.damageFlash = Math.max(0, fx.damageFlash - dtReal * 2);
+  if (fx.hitmarker > 0) fx.hitmarker = Math.max(0, fx.hitmarker - dtReal);
   const dtGame = match.phase === PHASE.MATCH_END ? 0 : dt;
   const phaseBefore = match.phase;
 
@@ -325,8 +494,15 @@ export function updateGame(game, dtRaw) {
     // Movement/look inputs are kept but not applied until the round goes live.
     stopPlayerWeapon(game.pc);
     game.pc.ads = false;
-    fx.damageFlash = Math.max(0, fx.damageFlash - dt * 2);
     decayFx(fx, dt);
+    // Events still have to be drained *this* tick. This branch runs before the
+    // main event loop further down, and returning here without draining left
+    // `round_start` sitting in the queue: contacts from the previous round
+    // survived the freeze and were cleared one phase later, when the round went
+    // live. That is exactly the wrong moment — the tactical map is drawn during
+    // the freeze, so the first thing a player saw at the start of a round was
+    // the previous round's last known enemy positions.
+    drainAndHandleEvents(game);
     return { phaseChanged };
   }
 
@@ -380,6 +556,10 @@ export function updateGame(game, dtRaw) {
       game.wasReloading = nowReloading;
     }
 
+    // Buffered presses get first refusal before this frame's weapon update, so a
+    // click made during a swap fires on the first frame the new gun is live.
+    drainInputBuffer(game, dt);
+
     if (game.input.fire && game.player.alive) {
       const shots = playerTryFire(game.pc, { actors: match.actors, boxes: game.map.aabbs, rng: game.rng });
       for (const s of shots) {
@@ -395,6 +575,14 @@ export function updateGame(game, dtRaw) {
           }
           const reg = registerDamage(match, game.player, s.result.cast.actor, s.result.hit);
           notifyHit(s.result.cast.actor, game.player.id, match.time);
+          // Hit-stop: the freeze is the feedback, so it starts on the same tick
+          // as the damage, not on the next one.
+          if (game.hitstopEnabled) {
+            game.hitstop = Math.max(
+              game.hitstop,
+              reg.died ? HITSTOP.kill : s.result.cast.headshot ? HITSTOP.headshot : HITSTOP.body,
+            );
+          }
           // Your own shot is the most reliable contact there is: you just hit
           // them, so you know exactly where they were. It still expires like
           // any other contact — knowing where someone *was* is not the same as
@@ -413,7 +601,7 @@ export function updateGame(game, dtRaw) {
           addImpact(fx, s.result.cast.point, null, game.rng);
         }
         pushSound(fx, { type: 'shot', weapon: s.shot.weaponId });
-        alertBotsToSound(game, s.origin);
+        alertBotsToSound(game, s.origin, game.player.team);
       }
     }
 
@@ -497,7 +685,7 @@ export function updateGame(game, dtRaw) {
             }
           }
           pushSound(fx, { type: 'shot', weapon: shot.weaponId, x: shooter.x, z: shooter.z, bot: true });
-          alertBotsToSound(game, origin);
+          alertBotsToSound(game, origin, shooter.team);
         },
         onSound: null,
       });
@@ -535,6 +723,21 @@ export function updateGame(game, dtRaw) {
   // --- feedback / bookkeeping -----------------------------------------
   decayFx(fx, dt);
   pruneContacts(game);
+  drainAndHandleEvents(game);
+
+  // Safety net: if the last enemy dies exactly as the round ticks over, the
+  // match still resolves (never two triggers because endRound is idempotent).
+  return { phaseChanged };
+}
+
+/**
+ * Drain the match event queue and apply the UI-facing consequences.
+ *
+ * Pulled out of `updateGame` because the FREEZE branch returns before the main
+ * body runs, and that branch used to skip this entirely -- see the note there.
+ */
+function drainAndHandleEvents(game) {
+  const { match, fx } = game;
   const events = drainEvents(match);
   for (const e of events) {
     if (e.type === 'death') {
@@ -589,10 +792,6 @@ export function updateGame(game, dtRaw) {
       pushSound(fx, { type: 'go' });
     }
   }
-
-  // Safety net: if the last enemy dies exactly as the round ticks over, the
-  // match still resolves (never two triggers because endRound is idempotent).
-  return { phaseChanged };
 }
 
 /**
@@ -951,14 +1150,18 @@ export function spectateCamera(game) {
   };
 }
 
-function alertBotsToSound(game, origin) {
+/**
+ * Tell every bot that a shot happened. `team` is the shooter's team and travels
+ * with the sound so `hearSound` can ignore a squadmate's own gunfire — without
+ * it, bots reacted to their own side firing and left their lanes to investigate
+ * each other.
+ */
+function alertBotsToSound(game, origin, team) {
   const { match } = game;
+  const event = { x: origin.x, y: origin.y, z: origin.z, team };
   for (const bot of match.actors) {
     if (!bot.brain || !bot.alive) continue;
-    if (bot.team === game.player.team) {
-      // teammates still react to nearby enemy gunfire through the same rules
-    }
-    hearSound(bot, origin, match);
+    hearSound(bot, event, match);
   }
 }
 
@@ -1033,8 +1236,6 @@ function decayFx(fx, dt) {
     sp.age += dt;
   }
   fx.sparks = fx.sparks.filter((sp) => sp.age < sp.life);
-  fx.hitmarker = Math.max(0, fx.hitmarker - dt);
-  fx.damageFlash = Math.max(0, fx.damageFlash - dt * 1.8);
   for (const k of fx.killfeed) k.age += dt;
   fx.killfeed = fx.killfeed.filter((k) => k.age < 6);
   if (fx.roundBanner) {
