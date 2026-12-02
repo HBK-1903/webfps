@@ -101,10 +101,10 @@ npm run sim -- normal 7 3   # zorluk, seed, maç sayısı ile headless maç sim�
 |---|---|
 | `W A S D` | Hareket |
 | Fare | Bakış (pointer lock) |
-| Sol tık | Ateş (tüfek tam otomatik, tabanca tek tek) |
+| Sol tık | Ateş (tüfek ve SMG tam otomatik, tabanca tek tek) |
 | Sağ tık | Nişan / zoom (ADS) |
 | `R` | Yeniden doldur |
-| `1` / `2` / Fare tekerleği | Tabanca / Tüfek |
+| `1` / `2` / `3` / Fare tekerleği | K-7 tabanca / AR-14 tüfek / VX-9 SMG (tekerlek üçü arasında döner) |
 | `Shift` | Koşma |
 | `C` | Çömelme (tarayıcı `Ctrl+W`'yi rezerve ettiği için `Ctrl` değil) |
 | `Q` / `E` | Ölünce: seyirci kamerasını gez |
@@ -116,7 +116,7 @@ npm run sim -- normal 7 3   # zorluk, seed, maç sayısı ile headless maç sim�
 | `F3` | Hata ayıklama katmanı (bot durumları, şeritler, konumlar, siper/çömelik/destek etiketleri, hedefler) |
 | Pencere odağı kaybı | Otomatik duraklatma (input ve botlar durur) |
 
-Ayarlar: fare hassasiyeti, **nişan (ADS) hassasiyet çarpanı**, ses düzeyi, görüş açısı (FOV), grafik kalite, silah sarsıntısı açık/kapalı, **dikey ekseni ters çevir**, **nişangah rengi/boyutu/boşluğu/merkez noktası**.
+Ayarlar: fare hassasiyeti, **nişan (ADS) hassasiyet çarpanı** (silah başına odak oranının üstüne binen ek çarpan), ses düzeyi, görüş açısı (FOV), grafik kalite, silah sarsıntısı açık/kapalı, **dikey ekseni ters çevir**, **nişangah rengi/boyutu/boşluğu/merkez noktası**.
 Hepsi `localStorage`'da saklanır ve yeniden açılışta korunur.
 
 ---
@@ -147,17 +147,22 @@ Hepsi `localStorage`'da saklanır ve yeniden açılışta korunur.
 
 **Oyuncu ve silahlar**
 - FPS hareketi: ivme, sürtünme, duvar kaydırma, sub-step çarpışma (tünelleme yok), çömelme yüksekliği.
-- İki özgün silah, tümü merkezi ayarda (`src/core/config.js`):
+- Üç özgün silah, tümü merkezi ayarda (`src/core/config.js`):
 
-| | K-7 TABANCA | AR-14 TÜFEK |
-|---|---|---|
-| Hasar | 24 | 26 |
-| Atış hızı | 330 rpm, tek tek | 600 rpm, otomatik |
-| Şarjör / yedek | 12 / 48 | 30 / 90 |
-| Şarjör değiştirme | 1.45 s | 2.10 s |
-| Geri tepme (pitch/yaw, toparlanma) | 1.05° / 0.45°, 9°/s | 0.62° / 0.30°, 6.2°/s |
-| Yayılma | 0.4° → 3.0° | 0.55° → 4.2° |
-| Menzil / düşüş | 70 m, %60 taban | 110 m, %60 taban |
+| | K-7 TABANCA (1) | AR-14 TÜFEK (2) | VX-9 MAKİNELİ TABANCA (3) |
+|---|---|---|---|
+| Hasar | 24 | 26 | 25 |
+| Atış hızı | 330 rpm, tek tek | 600 rpm, otomatik | 750 rpm, otomatik |
+| Şarjör / yedek | 12 / 48 | 30 / 90 | 25 / 100 |
+| Şarjör değiştirme | 1.45 s | 2.10 s | 1.60 s |
+| Geri tepme (pitch/yaw, toparlanma) | 1.05° / 0.45°, 9°/s | 0.62° / 0.30°, 6.2°/s | 0.48° / 0.42°, 7.4°/s |
+| Yayılma | 0.4° → 3.0° | 0.55° → 4.2° | 0.7° → 4.6° |
+| Menzil / düşüş | 70 m, %60 taban | 110 m, %60 taban | 45 m, %50 taban |
+| ADS FOV | 62 | 48 | 58 |
+
+  Slot sırası `WEAPONS`'tan türetilir (`SLOT_ORDER`): loadout, bot dağıtımı ve tekerlek aynı listeyi
+  dolaşır, yani yeni silah eklemek config'e bir girdi yazmaktır. TTK sözleşmesi test edilir — 10 m'de
+  SMG tüfekten hızlı (0.24 s / 0.30 s), 40 m'de yavaş.
 
 - Hasar düşüşü, kafa çarpanı ×2.5, zırh hasarın **%50'sini** emer (asla bağışıklık değil), dost ateşi kapalı.
 - **Vuruş hacimleri üst üste binmez.** Gövde silindiri kafa küresinin *altında* biter. Eskiden
@@ -243,6 +248,17 @@ Ortak sözleşme `src/core/maps/index.js` içinde ve **test ediliyor** (`tests/m
 4. **Doğma noktaları yürünebilir zeminde.** Arena'da ilk denemede bir sandık doğma hattının
    içine düşüyordu; test yakaladı.
 5. **Tek kat.** Zıplama yok, dolayısıyla yürüyerek ulaşılamayan hiçbir şey yok.
+6. **Gömülü geometri yok.** Başka bir kutunun tamamen içinde kalan kutu görünmez, çarpışması vardır,
+   siper üretmez. Arena'da dört sandık böyleydi (3.1 m²); `tools/map-audit.mjs` sayıyor.
+7. **Yalan siper yok.** Bir siper noktası "bu normalden gelen tehdide karşı gizliyim" der. Normal
+   duvarın *içine* bakıyorsa o yüzden kimse gelemeyeceği için siper bir yalandır — 228 noktanın 60'ı
+   böyleydi. `cover.js` artık böyle bir yüzü kabul etmiyor, test eşik olarak tutuyor.
+8. **Her şeritte siper.** Arena'nın orta bandında sıfır siper noktası vardı (kuzey/güney 36'şar): üç
+   şeritli harita değil, iki kanatlı harita. Artık 26 / 24 / 26.
+
+Ölçüm tek komutta: `node tools/map-audit.mjs --svg screenshots` (gömülü kutu, erişim, şerit başına
+siper, yalan siper, en uzun görüş). `check:map` preseti bunu çalıştırıyor, yani bu hatalar bir daha
+sessizce geri gelemez.
 
 Seçim menüde, zorluk ekranında. Kartlar kayıt defterinden üretiliyor: üçüncü harita eklemek
 `maps/index.js`'e bir giriş, başka hiçbir şey değil.
@@ -286,31 +302,46 @@ bot davranışı ve zorluk farkı tarayıcı olmadan da ölçülebiliyor (`npm t
 
 ## 5. Test raporu
 
-`npm test` → **121/121 geçti** (Node 22 + jsdom, headless):
+`npm test` → **384/384 geçti** (Node 22 + jsdom, headless). Aşağıdaki sayılar `tests/*.test.js`
+içindeki `test(` çağrılarından sayıldı; her dosya ayrı koşabilir (`node --test tests/x.test.js`).
 
 | Dosya | Kapsam |
 |---|---|
+| `tests/deathcam.test.js` (74) | Ölüm raporu, killcam tamponu/oynatması, seyirci kamerası, devralma, raund geçişinde temizlik |
+| `tests/possession.test.js` (29) | Devralma, ADS eğrisi ve silah başına hassasiyet çarpanı, hitaplar |
+| `tests/career.test.js` (28) | Kariyer dosyası, galibiyet oranı sınırları, bozuk dosya dayanıklılığı |
+| `tests/impact.test.js` (20) | Kurşun izi, yüzey normali, decal ömrü |
+| `tests/tacticalmap.test.js` (18) | Şerit/konum etiketleri, temas listesinin raund sınırında temizlenmesi |
+| `tests/crosshair.test.js` (16) | Nişangah rengi/boyutu/boşluğu/merkez noktası, ADS'te daralma |
+| `tests/audio.test.js` (16) | Prosedürel sentez katmanları, silah başına ses, mesafe/pan |
+| `tests/nav.test.js` (13) | Yürünebilirlik, spawn simetrisi ve güvenliği, A* erişilebilirliği, tünelleme yok, LOS, ray-cast |
+| `tests/maps.test.js` (13) | Harita sözleşmesi, 180° simetri, rota dönüşü, erişim, siper, **yalan siper yok**, her şeritte siper, tohumlu denge |
+| `tests/match.test.js` (12) | 5v5 kurulum, geri sayım, eleme ile raund sonu, çift tetiklenmeme, raund reseti, ilk-3 zafer, beraberlik, tıkanma kararı, maç sonu dondurma |
+| `tests/fullscreen.test.js` (12) | Tam ekran geçişleri, ipucu, kilit hatası |
+| `tests/rigdeath.test.js` (10) | Rig ölüm animasyonu, ceset bırakma |
+| `tests/packaging.test.js` (9) | Electron config'i (appId, hedefler, dosya listesi) parse edilip doğrulanır; renderer güvenliği (`contextIsolation`/`sandbox`/`nodeIntegration`), in-game çıkış köprüsü, PWA manifest + maskable ikon, service worker sürümleme/temizlik ve `file://`'de sessizce devre dışı kalma |
+| `tests/app.e2e.test.js` (9) | `src/main.js` jsdom'da gerçekten çalıştırılır: menü → ayarlar → kontroller → zorluk → maç → hareket/ateş/reload/silah değiştirme → Esc duraklatma → maç sonu → yeniden maç; F2 ayar paneli; F3 debug katmanı; **çalışma zamanı hatası olmamalı** |
 | `tests/damage.test.js` (9) | Zırh absorbsiyonu (%50, bağışıklık değil), zırh tükenmesi, kafa çarpanı, ölüm sayımı, menzil düşüşü, dost ateşi kapalı, silah verisi özgünlüğü |
-| `tests/weapons.test.js` (12) | Ateş hızı, tek/otomatik tetik, boş şarjör, reload transferi/iptali, ateş kilidi, geri tepme birikmesi/toparlanması, yayılma |
-| `tests/match.test.js` (11) | 5v5 kurulum, geri sayım, eleme ile raund sonu, çift tetiklenmeme, raund reseti (can/zırh/ammo/pozisyon), ilk-3 zafer, beraberlik, tıkanma kararı, maç sonu dondurma |
-| `tests/nav.test.js` (11) | Yürünebilirlik, spawn simetrisi ve güvenliği, A* erişilebilirliği, tünelleme yok, LOS, ray-cast |
-| `tests/ai.test.js` (22) | Duvar arkasını görmeme, FOV konisi, zorluk farkı (ölçülmüş tepki/isabet), son bilinen konum, işitme gürültüsü, boş şarjörle ateş etmeme, harita dışına çıkmama, yığılmama, lane yürüyüşü (spawn'da kilitlenmeme), sessiz raundun çözülmesi (tıkanma bütçesi), tohumlu maç tekrarlanabilirliği (determinizm), takım arkadaşıyla ayrışma, siper noktalarının simetrisi + gerçekten saklaması, yaralı botun sipere gidip çömelmesi, siperin tek taraflı olması, yardım çağrısı ve **düşman konumu sızdırmaması** |
-| `tests/packaging.test.js` (7) | Electron config'i (appId, hedefler, dosya listesi) parse edilip doğrulanır; renderer güvenliği (`contextIsolation`/`sandbox`/`nodeIntegration`), in-game çıkış köprüsü, PWA manifest + maskable ikon, service worker sürümleme/temizlik ve `file://`'de sessizce devre dışı kalma |
-| `tests/aim.test.js` (16) | Nişangahın tam ekran merkezinde olması, ADS'in gerçekten kamera eksenine oturması, kafa/gövde hacimlerinin kesişmemesi, botların gövdeye nişan alıp zorlukla yükselmesi, geri tepmenin seri boyunca birikmesi, çömelirken nişan noktasının sıçramaması, ADS isabet bonusunun arpacıkla aynı eğride gelmesi, vuruş hacimlerinin ilan edilen boya tam oturması, şeritlerin `ROUTES` geometrisine göre gerçekten dönmüş eşleşmesi ve slotun `actor.index` değil `spawnZ` olması |
-| `tests/integration.test.js` (11) | 3 zorlukta tam maç bitişi, geri sayımda hasar/ateş kilidi, ölüyken ateş, dost ateşi, kafa isabeti, duraklatma dondurması, restart temizliği, HUD durumu, hassasiyet etkisi |
+| `tests/weapons.test.js` (16) | Ateş hızı, tek/otomatik tetik, boş şarjör, reload transferi/iptali, ateş kilidi, geri tepme birikmesi/toparlanması, yayılma, **SMG TTK sözleşmesi (iki yönde)**, veri odaklı slot sırası, tekerlek sarması |
+| `tests/ai.test.js` (29) | Duvar arkasını görmeme, FOV konisi, zorluk farkı (ölçülmüş tepki/isabet), son bilinen konum, işitme gürültüsü, boş şarjörle ateş etmeme, harita dışına çıkmama, yığılmama, lane yürüyüşü (spawn'da kilitlenmeme), sessiz raundun çözülmesi (tıkanma bütçesi), tohumlu maç tekrarlanabilirliği (determinizm), takım arkadaşıyla ayrışma, siper noktalarının simetrisi + gerçekten saklaması, yaralı botun sipere gidip çömelmesi, siperin tek taraflı olması, yardım çağrısı ve **düşman konumu sızdırmaması** |
+| `tests/aim.test.js` (19) | Nişangahın tam ekran merkezinde olması, ADS'in gerçekten kamera eksenine oturması, kafa/gövde hacimlerinin kesişmemesi, botların gövdeye nişan alıp zorlukla yükselmesi, geri tepmenin seri boyunca birikmesi, çömelirken nişan noktasının sıçramaması, ADS isabet bonusunun arpacıkla aynı eğride gelmesi, vuruş hacimlerinin ilan edilen boya tam oturması, şeritlerin `ROUTES` geometrisine göre gerçekten dönmüş eşleşmesi ve slotun `actor.index` değil `spawnZ` olması |
 | `tests/ui.test.js` (5) | Gerçek HTML + gerçek HUD bağlaması, reload/boş şarjör, raund sonucu, ayar doğrulama/kalıcılık, tüm kontrol ID'leri |
-| `tests/integration.test.js` (14) | + canlı zorluk değişimi, paylaşılan nav grid, `gameSnapshot` sözleşmesi |
-| `tests/app.e2e.test.js` (4) | `src/main.js` jsdom'da gerçekten çalıştırılır: menü → ayarlar → kontroller → zorluk → maç → hareket/ateş/reload/silah değiştirme → Esc duraklatma → duraklatma ayarları → maç sonu → yeniden maç → menüye dönüş → yeni maç; F2 ayar paneli; F3 debug katmanı; **çalışma zamanı hatası olmamalı** |
-| `tests/render-math.test.js` (4) | Render açı konvansiyonu oyunla birebir: kamera ileri vektörü = `directionFromAngles`, nişan ile çarpışma aynı yönü gösterir, model yönü doğru (bu sınıf hata crosshair'i ters çevirir) |
+| `tests/integration.test.js` (21) | 3 zorlukta tam maç bitişi, geri sayımda hasar/ateş kilidi, ölüyken ateş, dost ateşi, kafa isabeti, duraklatma dondurması, restart temizliği, HUD durumu, hassasiyet etkisi, canlı zorluk değişimi, paylaşılan nav grid, `gameSnapshot` sözleşmesi |
+| `tests/render-math.test.js` (6) | Render açı konvansiyonu oyunla birebir: kamera ileri vektörü = `directionFromAngles`, nişan ile çarpışma aynı yönü gösterir, model yönü doğru (bu sınıf hata crosshair'i ters çevirir) |
 
 **`npm run qa`** (scripted playtest → `docs/QA-REPORT.md`): son koşu **35 geçti / 0 uyarı / 0 hata**.
 Ölçülenler:
 
-- 3 zorlukta 4 tam maç (QA betiği): hepsi bitti, skorlar 0-3 … 3-2; ortalama raund süresi kolay 28 s /
-  normal 24 s / zor ~18 s, en uzun raund 53 s.
-- Süre limitiyle karara bağlanan raund: 3 zorlukta toplam **0/47** (17+14+16 raund; 60 maçlık matriste %0–3).
-- Bot isabet oranları: kolay ~%15, normal ~%22, zor ~%36 → zorluk **ölçülebilir** biçimde ayrışıyor,
-  zor botlar bile atışlarının çoğunu kaçırıyor (LOS + nişan hatası gerçekten çalışıyor).
+- 3 zorlukta 4 tam maç (QA betiği): hepsi bitti; ortalama raund süresi kolay 51.7 s / normal 36.8 s /
+  zor 23.1 s, en uzun raund 80.0 s (süre limiti).
+- Süre limitiyle karara bağlanan raund: 3 zorlukta toplam **4/47** (14+16+17 raund) — kolay 3, normal 1,
+  zor 0. Zor modda sıfır olması tesadüf değil: harita geçişinde kapıyı daraltmayı deneyip %17'ye
+  çıkardıktan sonra geri alınan ölçüm bu (bkz. §7b harita notları).
+- Bot isabet oranları: kolay %24, normal %26, zor %27. Bu sayı **eskiden %15 / %22 / %36 idi** ve o
+  ayrışma büyük ölçüde algı hatasının eski halinden geliyordu; hafıza yeniden yazıldıktan sonra ilk
+  görmede tepki süresi zorlukla ölçekleniyor ama isabet oranı daraldı. Zorluk artık esas olarak
+  **tepki süresi ve nişan hatası** ile ayrışıyor (ayrışma testi eşiği geçiyor), üst üste isabet oranıyla
+  değil. Bunu daha geniş bir farka çıkarmak açık bir iş.
 
 **`npm run matrix`** (denge matrisi, **40 maç/hücre**, iki bağımsız tohum bloğu → `docs/qa-matrix.json`):
 oyuncunun takımının kazanma oranı — otomatik oyuncuyla kolay **%38 / %53**, normal **%38 / %33**,
@@ -665,10 +696,11 @@ oyunun kural setini değiştirmez (hasar formülü, LOS ve zorluk mantığı ayn
 | Komut | Ne yapar |
 |---|---|
 | `npm run dev` | Statik dev sunucusu (host/origin allowlist yok, önizleme uyumlu) |
-| `npm test` | 354 headless test |
+| `npm test` | 384 headless test |
 | `npm run lint` | ESLint (hata odaklı) |
-| `npm run a11y` | Erişilebilirlik denetimi (axe-core, WCAG 2.1 A/AA) — şu an **6 ekran / 0 ihlal** |
+| `npm run a11y` | Erişilebilirlik denetimi (axe-core, WCAG 2.1 A/AA) — şu an **7 ekran / 0 ihlal** |
 | `npm run visual` | Gerçek Chromium'da oyunu açar: 41 adım + nişangah/girdi/pozlama/harita/kariyer/çarpma/ölüm/killcam ölçümü (§10b). `--map arena` ile ikinci harita |
+| `node tools/map-audit.mjs [--svg DIR]` | Harita denetimi: gömülü kutu, erişim, şerit başına siper, yalan siper, en uzun görüş. `--svg` tarayıcısız şema üretir |
 | `npm run visual:setup` | Görsel test tarayıcısını kurar (`.playwright/`, ~200 MB, tek seferlik) |
 | `npm run audio` | Her sesi çevrimdışı render edip ölçer: tepe/RMS/uzunluk/merkez frekans (§10c) |
 | `npm run audio:live` | Oyunu açar, gerçek bir tur oynar ve mikserin ne çaldığını raporlar (§10c) |
@@ -692,7 +724,7 @@ mu, nişangah nerede" soruları uzun süre cevapsız kaldı. Artık cevaplanıyo
 
 ```bash
 npm run visual:setup    # tek seferlik, ~200 MB → .playwright/
-npm run visual          # 13 adım + ölçümler → screenshots/
+npm run visual          # 41 adım + ölçümler → screenshots/
 npm run visual -- --difficulty hard --out /tmp/zor
 npm run visual -- --json
 ```
