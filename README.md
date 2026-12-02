@@ -255,10 +255,14 @@ Ortak sözleşme `src/core/maps/index.js` içinde ve **test ediliyor** (`tests/m
    böyleydi. `cover.js` artık böyle bir yüzü kabul etmiyor, test eşik olarak tutuyor.
 8. **Her şeritte siper.** Arena'nın orta bandında sıfır siper noktası vardı (kuzey/güney 36'şar): üç
    şeritli harita değil, iki kanatlı harita. Artık 26 / 24 / 26.
+9. **Rota siperle kapsanmış.** Şerit başına siper *sayısı* doğru olabilir ve rota yine de çorak
+   kalabilir: arena'nın kuzey bandında 26 nokta vardı ama kuzey rotasının %67'si en yakın siperden
+   4 m'den uzaktı, tam ortada 7.9 m'lik bir delikle. `tools/lane-audit.mjs` her rotayı 1 m adımlarla
+   yürür; eşik medyan 4 m, en kötü nokta 7 m.
 
 Ölçüm tek komutta: `node tools/map-audit.mjs --svg screenshots` (gömülü kutu, erişim, şerit başına
-siper, yalan siper, en uzun görüş). `check:map` preseti bunu çalıştırıyor, yani bu hatalar bir daha
-sessizce geri gelemez.
+siper, yalan siper, en uzun görüş) + `node tools/lane-audit.mjs` (rota kapsaması). `check:map`
+preseti ikisini de çalıştırıyor, yani bu hatalar bir daha sessizce geri gelemez.
 
 Seçim menüde, zorluk ekranında. Kartlar kayıt defterinden üretiliyor: üçüncü harita eklemek
 `maps/index.js`'e bir giriş, başka hiçbir şey değil.
@@ -302,7 +306,7 @@ bot davranışı ve zorluk farkı tarayıcı olmadan da ölçülebiliyor (`npm t
 
 ## 5. Test raporu
 
-`npm test` → **384/384 geçti** (Node 22 + jsdom, headless). Aşağıdaki sayılar `tests/*.test.js`
+`npm test` → **390/390 geçti** (Node 22 + jsdom, headless). Aşağıdaki sayılar `tests/*.test.js`
 içindeki `test(` çağrılarından sayıldı; her dosya ayrı koşabilir (`node --test tests/x.test.js`).
 
 | Dosya | Kapsam |
@@ -315,6 +319,7 @@ içindeki `test(` çağrılarından sayıldı; her dosya ayrı koşabilir (`node
 | `tests/crosshair.test.js` (16) | Nişangah rengi/boyutu/boşluğu/merkez noktası, ADS'te daralma |
 | `tests/audio.test.js` (16) | Prosedürel sentez katmanları, silah başına ses, mesafe/pan |
 | `tests/nav.test.js` (13) | Yürünebilirlik, spawn simetrisi ve güvenliği, A* erişilebilirliği, tünelleme yok, LOS, ray-cast |
+| `tests/movement.test.js` (6) | Hız vektörünün yüzey normaline göre kırpılması, `moveCircle`'ın temas normali, **duvara çapraz yürürken kayma** (durmak yerine duvar boyunca ilerleme), kalkış/duruş süresi bandı, tepe hızlar, kare hızından bağımsız mesafe |
 | `tests/maps.test.js` (13) | Harita sözleşmesi, 180° simetri, rota dönüşü, erişim, siper, **yalan siper yok**, her şeritte siper, tohumlu denge |
 | `tests/match.test.js` (12) | 5v5 kurulum, geri sayım, eleme ile raund sonu, çift tetiklenmeme, raund reseti, ilk-3 zafer, beraberlik, tıkanma kararı, maç sonu dondurma |
 | `tests/fullscreen.test.js` (12) | Tam ekran geçişleri, ipucu, kilit hatası |
@@ -559,6 +564,80 @@ ayırt edilemiyor. Testin toleransı da buna göre genişletildi (0.35–0.65 �
 **Ders:** bir denge sayısı, ölçüm düzeneği simetrik değilse hiçbir şey söylemez. Ve simetri
 varsayımı test edilmedikçe görünmez.
 
+### 7b-quinquies. Hareket, AI ve harita: bu turda ölçülen üç gerçek hata
+
+Bu tur "hissiyatı iyileştir" ile başladı ama üç ayrı sessiz hata çıktı. Üçü de ölçümle bulundu,
+üçü de tahminle bulunamazdı.
+
+**1 — Duvara çapraz yürürken oyuncu tamamen duruyordu.** Çarpışma çözücü, bir engele
+dokunduğunda hızın *her iki* bileşenini de %35'e çarpıyordu:
+
+```js
+if (moved.blocked) { a.vx *= 0.35; a.vz *= 0.35; }
+```
+
+Bu bir kayma değil, bir fren. Ölçüm (`tools/feel-audit.mjs`): duvara 45° yürüyen oyuncu
+**4.90 → 0.00 m/s**, üç karede, ve W+D basılı tutulduğu sürece sıfırda kalıyor — her kare yeniden
+çarpışıp yeniden söndürdüğü için. Geometrinin söylediği değer `4.90 × cos 45° = 3.46 m/s`.
+Çözüm Source'un `ClipVelocity`'si: hızı temas normaline göre kırp, yüzeye *giren* bileşeni at,
+yüzeye *paralel* olanı bırak (`src/core/collision.js`). `moveCircle` artık temas normalini de
+döndürüyor. Ölçüm sonrası: duvar boyunca **3.46 m/s** — idealle birebir.
+
+Hızın büyüklüğünü koruyan varyant (`normalize(out) × |in|`) reddedildi: duvarları bedava hız
+kaynağı yapar ve burada harcanacak bir zıplama yok.
+
+**2 — Hareket modeli Quake'in tersiydi.** Eski model hedef hıza lerp + üstel sönümleme:
+kalkış **0.183 s**, duruş **0.150 s** — yani karakter dururken kalktığından hızlıydı, ve sönümleme
+`1 - friction·dt` olarak her karede tekrarlandığı için kare hızına bağlıydı. Quake/Source modeli
+(`PM_Accelerate` + `PM_Friction`) iki ayrı iş yapar: kalkış *hız ekleyerek* (`accel·wishSpeed·dt`,
+hedefe asla aşmadan), duruş *friction ile* ve yalnızca girdi yokken. `stopSpeed` tabanı
+(`sv_stopspeed`) son 0.2 m/s'nin sürünmesini engeller — Quake'in duruşunun "yapış yapış" değil
+"keskin" olmasının sebebi bu.
+
+| Ölçüm | Önce | Sonra | Hedef |
+|---|---|---|---|
+| %90 yürüme hızı | 0.183 s | 0.167 s | < 0.2 s |
+| koşudan duruş | 0.150 s | 0.383 s | 0.3–0.9 s |
+| tepe yürüme | 4.90 | 4.90 | 4.90 |
+| tepe koşma | 6.60 | 6.60 | 6.60 |
+| kare hızı sapması (30/60/144) | — | %4.3 | < %6 |
+
+Bu düzeltmenin yan ürünü: yeni model **duruşu kalkıştan uzun** yapıyor, ki karakterin ağırlığı
+tam olarak buradan gelir.
+
+**3 — Zorluk ayrışması ölçümü yanlış aracı kullanıyordu.** `npm run qa` zorluk farkını isabet
+oranıyla ölçüyordu ve sürekli kırmızıydı: kolay %27, normal %25, zor %23 — "zor botlar kolaydan
+daha az isabetli". Sayı doğruydu, sonuç yanlıştı. Zor bot **daha az, daha iyi** atış yapıyor:
+daha uzaktan çatışmaya giriyor, hizalandığı an ateş ediyor (tetiğe basılı tutmuyor), ve maçın
+daha az kısmını boşa harcıyor — zor 717 mermi harcarken kolay 1161 harcıyor. İsabet oranı bu daha
+iyi atışları küçülen bir bölenle böler, düşer. Oyuncunun hissettiği fark tam tersi yönde:
+
+| Zorluk | Hasar / bot-dakika | İsabet |
+|---|---|---|
+| kolay | 229 | %28 |
+| normal | 283 | %23 |
+| zor | **356** | %29 |
+
+QA kontrolü artık hasar/bot-dk kullanıyor (sıralı olmalı) ve **35 pass / 0 fail** veriyor;
+isabet oranı bilgi olarak yazılıyor, karar olarak değil.
+
+**AI tarafında iki sessiz hata daha.** (a) `separateFromOthers` bir karede *tüm* örtüşmeyi
+çözüyordu — spawn koridorunda beş bot birbirini kare başına 0.15 m iterek 9 m/s hızla fırlatıyor,
+yol adımını eziyordu. İtme artık yürüme hızıyla sınırlı. (b) `RETREAT` ilk engellenen karede pes
+edip `ENGAGE`'e dönüyordu; kapalı bir haritada bu **neredeyse her seferinde** oluyordu, yani
+profildeki `retreatHealth` pratikte ölü bir ayardı. Ölçüm: yaralı bot geri çekilme süresinin
+%94'ünü hareketsiz geçiriyordu. Artık kaçış yönü engel boyunca kırpılıyor, sıkışırsa yana kayıyor.
+
+Bu düzeltmelerin dengeye etkisi ölçüldü (30 tohum × 2 harita, bot-only): tesis **%80 → %56.7 A**,
+arena **%43.3 → %36.7 A**. İkisi de %50'ye, yani adil olana, yaklaştı.
+
+**Harita:** `tools/lane-audit.mjs` yeni bir ölçüt getirdi — her rotayı 1 m adımlarla yürüyüp en
+yakın siperin uzaklığını ölçmek. Arena'da siper *sayısı* doğruydu (kuzey bandında 26 nokta) ama
+rota boyunca %67'si 4 m'den uzaktaydı ve tam ortada 7.9 m'lik bir delik vardı; noktalar iki uçta,
+spawn'ın yanında toplanmıştı. Üç parça eklendi (kuzey/güney şeridine iki, orta şeride bir — hepsi
+4 çeyreğe simetrik), boşluk **5.9 m**'ye indi, orta şerit **12.3 → 6.4 m**. Harita büyümedi:
+sadece var olan alan kullanılabilir hale geldi.
+
 ### 7b-ter. Sahne neden siyahtı (ölçülerek bulundu)
 
 Ekran görüntülerinde sahne neredeyse siyahtı. Üç ayrı sebep vardı ve **hiçbiri hata olarak
@@ -696,11 +775,13 @@ oyunun kural setini değiştirmez (hasar formülü, LOS ve zorluk mantığı ayn
 | Komut | Ne yapar |
 |---|---|
 | `npm run dev` | Statik dev sunucusu (host/origin allowlist yok, önizleme uyumlu) |
-| `npm test` | 384 headless test |
+| `npm test` | 390 headless test |
 | `npm run lint` | ESLint (hata odaklı) |
 | `npm run a11y` | Erişilebilirlik denetimi (axe-core, WCAG 2.1 A/AA) — şu an **7 ekran / 0 ihlal** |
 | `npm run visual` | Gerçek Chromium'da oyunu açar: 41 adım + nişangah/girdi/pozlama/harita/kariyer/çarpma/ölüm/killcam ölçümü (§10b). `--map arena` ile ikinci harita |
 | `node tools/map-audit.mjs [--svg DIR]` | Harita denetimi: gömülü kutu, erişim, şerit başına siper, yalan siper, en uzun görüş. `--svg` tarayıcısız şema üretir |
+| `node tools/lane-audit.mjs` | Şerit kapsaması: her rotayı 1 m adımlarla yürür ve en yakın siperin uzaklığını ölçer (medyan + en kötü nokta). Bant sayısı doğruyken rota çorak olabilir — bu betik o farkı yakalar |
+| `node tools/feel-audit.mjs` | Hareket hissiyatı: kalkış, duruş, duvar kayması, tepe hızlar, kare hızı bağımsızlığı (§7b-quinquies) |
 | `npm run visual:setup` | Görsel test tarayıcısını kurar (`.playwright/`, ~200 MB, tek seferlik) |
 | `npm run audio` | Her sesi çevrimdışı render edip ölçer: tepe/RMS/uzunluk/merkez frekans (§10c) |
 | `npm run audio:live` | Oyunu açar, gerçek bir tur oynar ve mikserin ne çaldığını raporlar (§10c) |
@@ -711,7 +792,7 @@ oyunun kural setini değiştirmez (hasar formülü, LOS ve zorluk mantığı ayn
 | `npm run icons` | Uygulama ikonlarını üret (`icons/*.png`, `build/icon.ico`) |
 | `npm run app` | Electron masaüstü penceresinde çalıştır |
 | `npm run app:dist` | Windows kurulum + portable `.exe` üret (`dist-app/`) |
-| `npm run qa` | Senaryolu playtest + `docs/QA-REPORT.md` (JSON: `node tools/qa.mjs --json`) |
+| `npm run qa` | Senaryolu playtest + `docs/QA-REPORT.md` (JSON: `node tools/qa.mjs --json`). Zorluk ayrışması **hasar/bot-dk** ile ölçülür |
 | `npm run matrix` | Denge matrisi: zorluk × oyuncu modu, kazanma/tıkanma oranları (`docs/qa-matrix.json`). Güncel tablo: 60 maç/hücre, 360 maç |
 | `npm run sim -- <zorluk> <seed> <maç>` | Headless maç simülatörü |
 

@@ -76,6 +76,21 @@ const QUARTER = [
   { x: -21, y: 0.6, z: -6, w: 2.0, h: 1.2, d: 2.0, kind: 'crate' },
   // --- spawn approach: a single block, so a squad cannot be pinned in its room
   { x: -26, y: 0.9, z: -10, w: 1.6, h: 1.8, d: 2.4, kind: 'cover' },
+  // --- outer lanes, the part the lane count did not catch. `tools/lane-audit.mjs`
+  // walks each route in 1 m steps and asks how far the nearest cover point is;
+  // before these two pieces the north route was 67% of its length further than
+  // 4 m from cover, with a 7.9 m hole in the middle. The band counts looked fine
+  // (26 points north) because they were concentrated at the two ends, next to
+  // spawn. The pieces are staggered -- one behind the route's centre waypoint and
+  // one ahead of it -- so neither side can hold the lane from a single angle, and
+  // both are low (1.4 m) so the lane stays a sight line rather than a corridor.
+  { x: -3.5, y: 0.7, z: -18.0, w: 2.4, h: 1.4, d: 1.6, kind: 'cover' },
+  { x: -5.0, y: 0.7, z: -13.5, w: 3.0, h: 1.4, d: 1.2, kind: 'cover' },
+  // --- mid lane, same story: 52% of the mid route was more than 4 m from cover
+  // and the worst hole was 12.3 m, in the open between the centre block and the
+  // north ring. Staggered against the existing `(-9,-4.8)` crate so the two
+  // halves of the band are covered from different angles.
+  { x: 6.0, y: 0.7, z: 3.0, w: 1.8, h: 1.4, d: 1.8, kind: 'cover' },
 ];
 
 function expandQuarter(boxes) {

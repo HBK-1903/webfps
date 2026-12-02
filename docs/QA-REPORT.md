@@ -1,6 +1,6 @@
 # QA RAPORU — SIFIR NOKTA
 
-Üretim: `node tools/qa.mjs` · 2026-12-01 21:50 UTC
+Üretim: `node tools/qa.mjs` · 2026-12-02 05:37 UTC
 
 | Geçti | Uyarı | Hata |
 |---|---|---|
@@ -14,32 +14,32 @@
 
 | Durum | Senaryo | Ölçüm |
 |---|---|---|
-| ✅ PASS | tamamlanma | 4/4 maç bitti · skorlar 0-3, 0-3, 2-3, 0-3 |
-| ✅ PASS | raund süresi | ort 51.7 s · en uzun 80.0 s |
-| ✅ PASS | tıkanma oranı | 3/14 raund süre limitiyle karara bağlandı |
+| ✅ PASS | tamamlanma | 4/4 maç bitti · skorlar 3-1, 1-3, 3-1, 2-3 |
+| ✅ PASS | raund süresi | ort 47.0 s · en uzun 80.0 s |
+| ✅ PASS | tıkanma oranı | 2/17 raund süre limitiyle karara bağlandı |
 
 ## maç/normal
 
 | Durum | Senaryo | Ölçüm |
 |---|---|---|
-| ✅ PASS | tamamlanma | 4/4 maç bitti · skorlar 2-3, 3-1, 1-3, 0-3 |
-| ✅ PASS | raund süresi | ort 36.8 s · en uzun 80.0 s |
-| ✅ PASS | tıkanma oranı | 1/16 raund süre limitiyle karara bağlandı |
+| ✅ PASS | tamamlanma | 4/4 maç bitti · skorlar 2-3, 2-3, 3-2, 3-2 |
+| ✅ PASS | raund süresi | ort 32.9 s · en uzun 76.1 s |
+| ✅ PASS | tıkanma oranı | 0/20 raund süre limitiyle karara bağlandı |
 
 ## maç/hard
 
 | Durum | Senaryo | Ölçüm |
 |---|---|---|
-| ✅ PASS | tamamlanma | 4/4 maç bitti · skorlar 2-3, 3-1, 0-3, 2-3 |
-| ✅ PASS | raund süresi | ort 23.1 s · en uzun 56.3 s |
-| ✅ PASS | tıkanma oranı | 0/17 raund süre limitiyle karara bağlandı |
+| ✅ PASS | tamamlanma | 4/4 maç bitti · skorlar 2-3, 1-3, 0-3, 0-3 |
+| ✅ PASS | raund süresi | ort 29.1 s · en uzun 48.4 s |
+| ✅ PASS | tıkanma oranı | 0/15 raund süre limitiyle karara bağlandı |
 
 ## zorluk
 
 | Durum | Senaryo | Ölçüm |
 |---|---|---|
-| ✅ PASS | bot isabet oranı | kolay 24% (216/902) · normal 26% (156/605) · zor 27% (137/508) |
-| ✅ PASS | ayrışma | zor/kolay isabet farkı 13% |
+| ✅ PASS | bot isabet oranı | kolay 28% (275/973) · normal 23% (151/663) · zor 29% (156/536) |
+| ✅ PASS | ayrışma | hasar/bot-dk kolay 229 · normal 283 · zor 356 (+55%) |
 | ✅ PASS | hata payı | zor botlar da kaçırıyor (LOS ve nişan hatası korunuyor) |
 | ✅ PASS | canlı geçiş | tüm botlar yeni profile geçti |
 | ✅ PASS | hasar sabitliği | maks can 100/100 (zorluk hasarı değiştirmiyor) |
@@ -49,7 +49,7 @@
 | Durum | Senaryo | Ölçüm |
 |---|---|---|
 | ✅ PASS | canlı oyuncu sayısı | 10/10 (yeniden doğma yok) |
-| ✅ PASS | yeniden doğma | canlı 10 → 10, ölüm 0 → 0 |
+| ✅ PASS | yeniden doğma | canlı 10 → 9, ölüm 0 → 1 |
 | ✅ PASS | çift ölüm | oyuncu başına en fazla 1 ölüm/raund |
 
 ## duraklatma

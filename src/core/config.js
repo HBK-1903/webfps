@@ -26,10 +26,41 @@ export const PLAYER = {
   sprintSpeed: 6.6,
   crouchSpeed: 2.5,
   adsSpeedFactor: 0.6,
-  accel: 55,
-  friction: 12,
+  // ── movement, in Quake's units ─────────────────────────────────────────────
+  //
+  // These are the two constants from `PM_Accelerate` / `PM_Friction` (Quake,
+  // QuakeWorld, Q3 and Source all keep this shape). Both are dimensionless and
+  // both are *rates*, which is why they transfer to metres without rescaling:
+  //
+  //   accel 10    — `PM_Accelerate` adds `accel * wishspeed * dt`, so from rest
+  //                 the wish speed is reached in 1/accel = 0.1 s.
+  //   friction 6  — Q3's value (QuakeWorld used 4). Applied as
+  //                 `control * friction * dt`, it is a time constant of 1/6 s.
+  //
+  // The first draft of this file used 0.18, which is the same thing divided by
+  // 100 for no reason, and the measured top speed came out at 0.87 m/s instead
+  // of 4.90. `tools/feel-audit.mjs` caught it on the first run; that is the sort
+  // of mistake prose comments cannot catch.
+  //
+  // The old pair was a lerp toward a target velocity with an exponential stop.
+  // Measured with `tools/feel-audit.mjs`: 90% of walk speed in 0.18 s (that part
+  // was fine) but a full stop from a sprint in 0.27 s, which reads as a character
+  // that is switched off rather than one that slows down. Quake's friction is
+  // what gives a shooter its weight: it takes ~0.55 s from a run, and the player
+  // can feel the last metre of it.
+  //
+  // `stopSpeed` is the counterpart to `sv_stopspeed`: below it friction uses the
+  // constant instead of the current speed, so the tail does not crawl. That is
+  // the whole reason Quake's stop feels crisp instead of slimy.
+  accel: 5.5,
+  friction: 6,
+  stopSpeed: 1.6,
   crouchLerpSpeed: 9,
   pitchLimit: 88,
+  // How much of the slide direction a wall keeps. 1.0 is pure projection (a 45
+  // degree approach keeps cos 45 = 71% of the speed); a little loss keeps walls
+  // from being a free highway. Source's `flRedirectCoeff` is the same knob.
+  wallSlideRetain: 0.98,
 };
 
 export const COMBAT = {

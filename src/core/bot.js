@@ -3,7 +3,7 @@
 // RNG, so difficulty behaviour can be measured in headless simulations.
 
 import { PLAYER, MATCH } from './config.js';
-import { moveCircle, losClear } from './collision.js';
+import { moveCircle, clipVelocity, losClear } from './collision.js';
 import { eyePoint, bodyRadius, hitVolumes } from './actor.js';
 import { directionFromAngles, performShot, anglesTo, castShot } from './combat.js';
 import { activeWeapon, updateWeapon, startReload, tryShoot, releaseTrigger, switchWeapon, cancelReload } from './weapon.js';
@@ -632,6 +632,24 @@ function followPath(bot, grid, boxes, dt, speedMul = 1) {
   bot.x = moved.x;
   bot.z = moved.z;
   bot.speedFactor = Math.min(1, speed / PLAYER.walkSpeed);
+  // A bot that clips a doorframe should slide along it, exactly like the player.
+  // Path following is a straight line to the next waypoint, so without the
+  // slide any waypoint whose line grazes a corner pins the bot against it until
+  // the 0.7 s stuck timer fires and the whole path is rebuilt -- which reads, in
+  // the audit, as bots shuffling in corridors. `moveCircle` now reports the
+  // contact normal, but a path follower has no persistent velocity to clip: the
+  // step is re-derived every frame from the waypoint, so the useful thing is to
+  // nudge the *path* around the obstruction instead.
+  if (moved.blocked) {
+    const slide = clipVelocity(dx / dist, dz / dist, moved.nx, moved.nz);
+    const slideLen = Math.hypot(slide.vx, slide.vz);
+    if (slideLen > 0.25) {
+      const extra = speed * dt * (1 - slideLen);
+      const nudged = moveCircle(bot.x, bot.z, (slide.vx / slideLen) * extra, (slide.vz / slideLen) * extra, PLAYER.radius, boxes);
+      bot.x = nudged.x;
+      bot.z = nudged.z;
+    }
+  }
 
   // Stuck detection: if we barely moved while trying to, repath.
   const progress = Math.hypot(bot.x - brain.lastX, bot.z - brain.lastZ);
@@ -768,14 +786,14 @@ function separateFromOthers(match, bot, boxes, separateRadius = 0.92) {
   // radius would fight the path follower: in the narrow spawn door the bots have
   // to queue single file, and pushing them apart there just cancelled the
   // forward step and left the whole squad stuck in the corridor.
-  let px = bot.x;
-  let pz = bot.z;
+  let pushX = 0;
+  let pushZ = 0;
   const myGoal = bot.brain && bot.brain.pathGoal;
-  const myDist = myGoal ? Math.hypot(myGoal.x - px, myGoal.z - pz) : Infinity;
+  const myDist = myGoal ? Math.hypot(myGoal.x - bot.x, myGoal.z - bot.z) : Infinity;
   for (const other of match.actors) {
     if (other === bot || !other.alive) continue;
-    const dx = px - other.x;
-    const dz = pz - other.z;
+    const dx = bot.x - other.x;
+    const dz = bot.z - other.z;
     const dist = Math.hypot(dx, dz);
     if (dist >= separateRadius) continue;
     // Asymmetric on purpose: the actor that is further from its own goal yields.
@@ -795,20 +813,32 @@ function separateFromOthers(match, bot, boxes, separateRadius = 0.92) {
     if (dist < 1e-4) {
       // Exactly stacked: pick a deterministic direction from the slot index.
       const ang = (bot.index + 1) * 2.399963;
-      px += Math.sin(ang) * 0.02;
-      pz += Math.cos(ang) * 0.02;
+      pushX += Math.sin(ang) * 0.02;
+      pushZ += Math.cos(ang) * 0.02;
       continue;
     }
-    // Push the full overlap out, mostly out of the way of the other actor.
-    const push = separateRadius - dist;
-    const moved = moveCircle(px, pz, (dx / dist) * push, (dz / dist) * push, PLAYER.radius, boxes);
-    px = moved.x;
-    pz = moved.z;
+    const overlap = separateRadius - dist;
+    pushX += (dx / dist) * overlap;
+    pushZ += (dz / dist) * overlap;
   }
-  if (px !== bot.x || pz !== bot.z) {
-    bot.x = px;
-    bot.z = pz;
-  }
+  if (pushX === 0 && pushZ === 0) return;
+
+  // Cap the push at a slow walking pace. Resolving the *whole* overlap in one
+  // frame is what a collision solver does for static bodies, but here the
+  // "bodies" are five teammates bunched in a spawn corridor and the correction
+  // was 0.15 m per frame: measured, bots in the spawn state averaged 9.0 m/s,
+  // twice their own walk speed, and the shove was large enough to override the
+  // path step (a bot would face its waypoint and travel away from it, then get
+  // shoved back next frame -- the tug of war that read as a bot vibrating in the
+  // spawn). Nudging at 1.2 m/s resolves the same overlap in a fraction of a
+  // second while letting the path step win, which is what makes the squad look
+  // like a queue instead of a pinball launcher.
+  const maxPush = PLAYER.walkSpeed * 0.9 * (1 / 60);
+  const mul = Math.hypot(pushX, pushZ);
+  const scale = mul > maxPush ? maxPush / mul : 1;
+  const moved = moveCircle(bot.x, bot.z, pushX * scale, pushZ * scale, PLAYER.radius, boxes);
+  bot.x = moved.x;
+  bot.z = moved.z;
 }
 
 /** Main bot update. */
@@ -1219,18 +1249,54 @@ export function updateBot(match, bot, dt, ctx) {
       brain.statusText = 'geri çekiliyor';
       if (brain.target && brain.targetVisible) {
         // Back away from the threat while keeping it in view.
+        //
+        // This used to move 3.2 m/s straight away from the target and give up on
+        // the first blocked frame (`if (moved.hit) state = ENGAGE`). Measured, a
+        // wounded bot spent 94% of its retreat standing still: a wall or a crate
+        // behind it is the *normal* case on a cover-heavy map, so the retreat
+        // ended on its first frame almost every time and the profile's
+        // `retreatHealth` was effectively dead config. Now the escape direction
+        // is clipped along the obstruction and, when that leaves nowhere to go,
+        // the bot sidesteps instead of standing in the open with low health.
         const dx = bot.x - brain.target.x;
         const dz = bot.z - brain.target.z;
         const len = Math.hypot(dx, dz) || 1;
-        const moved = moveCircle(bot.x, bot.z, (dx / len) * 3.2 * dt, (dz / len) * 3.2 * dt, PLAYER.radius, boxes);
-        if (moved.hit) {
-          brain.state = BOT_STATE.ENGAGE;
+        const awayX = dx / len;
+        const awayZ = dz / len;
+        const RETREAT_SPEED = PLAYER.walkSpeed * 0.85;
+        const first = moveCircle(bot.x, bot.z, awayX * RETREAT_SPEED * dt, awayZ * RETREAT_SPEED * dt, PLAYER.radius, boxes);
+        bot.x = first.x;
+        bot.z = first.z;
+        if (first.blocked) {
+          const slide = clipVelocity(awayX, awayZ, first.nx, first.nz);
+          const slideLen = Math.hypot(slide.vx, slide.vz);
+          if (slideLen > 0.3) {
+            // Slide along the wall it backed into: still retreating, just around
+            // the corner rather than into it.
+            const second = moveCircle(bot.x, bot.z, (slide.vx / slideLen) * RETREAT_SPEED * dt, (slide.vz / slideLen) * RETREAT_SPEED * dt, PLAYER.radius, boxes);
+            bot.x = second.x;
+            bot.z = second.z;
+            bot.speedFactor = 0.8;
+          } else {
+            // Boxed in: strafe, which at least breaks the firing line.
+            brain.strafeTimer -= dt;
+            if (brain.strafeTimer <= 0) {
+              brain.strafeTimer = 0.9;
+              brain.strafeDir = -brain.strafeDir;
+            }
+            const perpYaw = bot.yaw + (Math.PI / 2) * brain.strafeDir;
+            const third = moveCircle(bot.x, bot.z, Math.sin(perpYaw) * RETREAT_SPEED * dt, -Math.cos(perpYaw) * RETREAT_SPEED * dt, PLAYER.radius, boxes);
+            bot.x = third.x;
+            bot.z = third.z;
+            bot.speedFactor = 0.6;
+          }
+        } else {
+          bot.speedFactor = 0.8;
         }
-        bot.x = moved.x;
-        bot.z = moved.z;
-        bot.speedFactor = 0.8;
         combatTick(match, bot, dt, ctx);
       } else {
+        // Lost sight while withdrawing: the retreat is over, not a reason to
+        // stand still in the open.
         brain.state = BOT_STATE.ADVANCE;
       }
       break;

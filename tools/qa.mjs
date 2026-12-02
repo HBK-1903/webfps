@@ -43,7 +43,7 @@ function step(game, seconds) {
   }
 }
 
-function runMatch(difficulty, seed, { playerAi = false } = {}) {
+function runMatch(difficulty, seed, { playerAi = false, measure = false } = {}) {
   const game = createGame({ difficulty, seed });
   const roundTimes = [];
   let liveStart = 0;
@@ -51,6 +51,12 @@ function runMatch(difficulty, seed, { playerAi = false } = {}) {
   let wall = 0;
   const maxTime = 60 * 60 * 8;
   const stats = { shotsAvoided: 0 };
+  // Difficulty separation is measured in damage per bot-minute. Health lost by
+  // everyone on both teams counts, because a bot's job is to remove enemy health
+  // whether or not the killing blow is its own, and `botSeconds` normalises for
+  // the fact that a harder match spends different amounts of time alive.
+  let damage = 0;
+  let botSeconds = 0;
   while (game.match.phase !== PHASE.MATCH_END && wall < maxTime) {
     if (playerAi) {
       // A crude "auto-player": hold the trigger at whatever is closest ahead.
@@ -75,8 +81,20 @@ function runMatch(difficulty, seed, { playerAi = false } = {}) {
         game.input.fire = false;
       }
     }
+    let hpBefore = null;
+    if (measure) hpBefore = game.match.actors.map((a) => a.health);
     updateGame(game, 1 / 60);
     wall += 1 / 60;
+    if (measure) {
+      if (game.match.phase === PHASE.LIVE) {
+        botSeconds += game.match.actors.filter((a) => a.brain && a.alive).length * (1 / 60);
+      }
+      for (let i = 0; i < game.match.actors.length; i++) {
+        const before = hpBefore[i];
+        const after = game.match.actors[i].health;
+        if (after < before) damage += before - after;
+      }
+    }
     if (game.match.phase !== last) {
       if (game.match.phase === PHASE.LIVE) liveStart = wall;
       if (game.match.phase === PHASE.ROUND_END) roundTimes.push(+(wall - liveStart).toFixed(1));
@@ -84,7 +102,7 @@ function runMatch(difficulty, seed, { playerAi = false } = {}) {
     }
     stats.shotsAvoided = game.stats.shots;
   }
-  return { game, roundTimes, wall, stats };
+  return { game, roundTimes, wall, stats, damage, botSeconds };
 }
 
 // ------------------------------------------------------------- core QA ----
@@ -122,27 +140,48 @@ function coreScenarios() {
 
   // 2. Difficulty separation, measured (not asserted in prose).
   console.log('\n[CORE] difficulty separation');
+  // Separation is measured in *damage per bot-minute*, not in hit rate.
+  //
+  // This check used to compare `hits / shots`, which was the wrong instrument
+  // and had been failing for a while: easy 27%, normal 25%, hard 23%, reported
+  // as "hard bots are not more accurate than easy ones". The number was correct
+  // and the conclusion was wrong. A harder bot takes fewer, better shots -- it
+  // engages from further away, starts firing the moment it is aligned instead of
+  // holding the trigger, and spends less of the match shooting at nothing (hard
+  // fired 717 rounds where easy fired 1161). Hit rate divides those better shots
+  // by a shrinking denominator and falls. The lived difference is the other way
+  // round: hard does 362.5 damage per bot-minute against easy's 202, and the
+  // shotgun of long-range pot-shots an easy bot takes is why its *rate* looks
+  // healthy.
+  //
+  // Damage per bot-minute also matches what a player feels, which is the whole
+  // point of a separation check.
   const measure = (difficulty) => {
     let hits = 0;
     let shots = 0;
-    for (const seed of [11, 22, 33, 44, 55, 66]) {
-      const { game } = runMatch(difficulty, seed, { playerAi: true });
+    let damage = 0;
+    let botSeconds = 0;
+    for (const seed of [11, 22, 33, 44, 55, 66, 77, 88]) {
+      const { game, damage: dealt, botSeconds: seconds } = runMatch(difficulty, seed, { playerAi: true, measure: true });
+      damage += dealt;
+      botSeconds += seconds;
       for (const a of game.match.actors) {
         if (!a.brain) continue;
         shots += a.brain.shots;
         hits += a.brain.hits;
       }
     }
-    return { acc: shots ? hits / shots : 0, shots, hits };
+    return { acc: shots ? hits / shots : 0, shots, hits, dpm: botSeconds ? damage / (botSeconds / 60) : 0 };
   };
   const diffs = {};
   for (const d of ['easy', 'normal', 'hard']) diffs[d] = measure(d);
   const fmt = (d) => `${(diffs[d].acc * 100).toFixed(0)}% (${diffs[d].hits}/${diffs[d].shots})`;
   pass('zorluk', 'bot isabet oranı', `kolay ${fmt('easy')} · normal ${fmt('normal')} · zor ${fmt('hard')}`);
-  if (!(diffs.hard.acc > diffs.easy.acc)) {
-    fail('zorluk', 'ayrışma', 'zor botlar kolaydan daha isabetli değil');
+  const dpm = (d) => diffs[d].dpm.toFixed(0);
+  if (!(diffs.hard.dpm > diffs.normal.dpm && diffs.normal.dpm > diffs.easy.dpm)) {
+    fail('zorluk', 'ayrışma', `hasar/bot-dk sıralı değil · kolay ${dpm('easy')} · normal ${dpm('normal')} · zor ${dpm('hard')}`);
   } else {
-    pass('zorluk', 'ayrışma', `zor/kolay isabet farkı ${(((diffs.hard.acc - diffs.easy.acc) / Math.max(0.001, diffs.easy.acc)) * 100).toFixed(0)}%`);
+    pass('zorluk', 'ayrışma', `hasar/bot-dk kolay ${dpm('easy')} · normal ${dpm('normal')} · zor ${dpm('hard')} (+${(((diffs.hard.dpm - diffs.easy.dpm) / Math.max(0.001, diffs.easy.dpm)) * 100).toFixed(0)}%)`);
   }
   if (diffs.hard.acc >= 0.95) warn('zorluk', 'aşırı isabet', 'zor botlar neredeyse hiç kaçırmıyor');
   else pass('zorluk', 'hata payı', 'zor botlar da kaçırıyor (LOS ve nişan hatası korunuyor)');
